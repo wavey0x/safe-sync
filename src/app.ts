@@ -44,7 +44,7 @@ type Draft = {
   owners: OwnerRow[]; threshold: number | null; startedFrom: string // startedFrom: "chainId:safe"
   excluded: string[] // "chainId:safe" of chains left out
   source: string
-  nonces: Record<string, NonceChoice> // "chainId:safe" → choice, for Safes with something else queued; 'after' unless chosen
+  nonces: Record<string, NonceChoice> // "chainId:safe" → the queued transaction to replace there; after the queue unless chosen
 }
 type Pick = Found & { selected: boolean }
 type Endpoint = 'rpc' | 'service'
@@ -67,7 +67,8 @@ const addressIn = (s: string): Address | undefined => { const m = s.match(/0x[0-
 const asDraft = (d: Omit<Partial<Draft>, 'safes'> & { safes?: unknown }): Draft => {
   const safes = typeof d.safes === 'string' ? (d.safes.match(/0x[0-9a-fA-F]{40}/g) ?? []) : Array.isArray(d.safes) ? d.safes.map(String) : []
   const list = <T>(v: unknown): T[] => (Array.isArray(v) ? v : [])
-  const nonces = d.nonces && typeof d.nonces === 'object' && !Array.isArray(d.nonces) ? d.nonces : {}
+  // Only choices that name the queued transaction to replace: an older draft's plain 'replace' didn't say which.
+  const nonces = Object.fromEntries(Object.entries(d.nonces && typeof d.nonces === 'object' ? d.nonces : {}).filter(([, v]) => typeof v === 'string' && /^0x[0-9a-f]{64}$/i.test(v))) as Draft['nonces']
   return { ...blank(), ...d, mode: d.mode === 'replicate' ? 'replicate' : 'owners', safes: safes.length ? safes : [''], owners: list<OwnerRow>(d.owners), excluded: list<string>(d.excluded), nonces }
 }
 const keyOf = (f: { chainId: number; safe: string }) => `${f.chainId}:${f.safe}`
@@ -503,13 +504,15 @@ function retryPrepare(i: number) {
   prepareOne(x, i, run, actionsFor().actions, S.names)
 }
 
-/** Something other than this transaction is queued, so the proposer picks: go after it, or replace it. */
+/** Something other than this transaction is queued, so the proposer picks: go after it, or replace one of them. */
 const queuedAhead = (p: Prep) => !!p.tx && !p.error && !p.same && !!p.queue?.length
-const choiceOf = (p: Prep) => S.d.nonces[keyOf(p)] ?? 'after'
+/** The queued transactions this one competes with: the ones at the nonce it took. */
+const replaces = (p: Prep) => (p.queue ?? []).filter(q => q.nonce === p.tx!.nonce)
 
 /** Redoes only this Safe: its nonce, hash and on-chain hash check. The link is made again afterwards. */
 async function chooseNonce(p: Prep, choice: NonceChoice) {
-  S.d.nonces[keyOf(p)] = choice; store.set('safesync:draft', S.d)
+  if (choice === 'after') delete S.d.nonces[keyOf(p)]; else S.d.nonces[keyOf(p)] = choice
+  store.set('safesync:draft', S.d)
   const nonce = pickNonce({ ...p.tx!, nonce: p.state!.nonce }, p.queue ?? [], choice).nonce
   if (nonce === p.tx!.nonce) return update()
   const tx = { ...p.tx!, nonce }, hash = safeTxHash(tx)
@@ -1311,19 +1314,64 @@ function changeStage() {
   </section>`
 }
 
+/** A queued transaction as the Safe would run it. */
+const queuedTx = (p: Prep, q: Queued) => ({ safe: p.safe, to: q.to ?? p.safe, value: q.value ?? '0', data: q.data ?? '0x', operation: (q.operation === 1 ? 1 : 0) as 0 | 1 })
+/** "swap 3 owners", "transfer", "3 calls": what a queued transaction does, in the review's own words. */
+function queuedText(p: Prep, q: Queued): string {
+  if (!q.to) return 'a transaction'
+  const tx = queuedTx(p, q), ops = ownerOps(tx), calls = describe(tx)
+  if (eq(tx.to, p.safe) && tx.data === '0x' && !BigInt(tx.value)) return 'rejection' // what Safe{Wallet} queues to cancel a nonce
+  return ops ? changeText(ops, p.state?.threshold) || 'no change' : calls.length === 1 ? calls[0].fn : plural(calls.length, 'call')
+}
+/** How many of the Safe's owners have signed a queued transaction: at the threshold, anyone can execute it. */
+const signedBy = (p: Prep, q: Queued) => (q.signers ?? []).filter(s => p.state!.owners.some(o => eq(o, s))).length
+
 /**
- * After the queue (the default) or replacing what's queued at the on-chain nonce: the proposer's call, per Safe.
- * The row shows only the nonce (amber when replacing); the select laid invisibly over it lists both choices in full.
+ * After the queue (the default) or in place of one queued transaction: the proposer's call, per Safe. The row shows only
+ * the nonce (amber when replacing); the select laid invisibly over it lists every choice with what it replaces.
  */
 function nonceSelect(p: Prep) {
-  const choice = choiceOf(p), after = pickNonce({ ...p.tx!, nonce: p.state!.nonce }, p.queue!, 'after').nonce, now = p.state!.nonce
-  return html`<span class=${`pick-nonce ${choice === 'replace' ? 'warn' : ''}`} data-tip=${choice === 'replace' ? `Replaces what's queued at nonce ${now}` : `After what's queued, or replace it at nonce ${now}`} @click=${(e: Event) => e.stopPropagation()}>
-    nonce ${choice === 'replace' ? now : after}
+  const after = pickNonce({ ...p.tx!, nonce: p.state!.nonce }, p.queue!, 'after').nonce, out = replaces(p)
+  const nonces = [...new Set(p.queue!.map(q => q.nonce))].sort((a, b) => a - b)
+  const said = (qs: Queued[]) => qs.map(q => `${queuedText(p, q)} (${signedBy(p, q)}/${p.state!.threshold})`).join(' and ')
+  return html`<span class=${`pick-nonce ${out.length ? 'warn' : ''}`} data-tip=${out.length ? `Replaces ${said(out)} at nonce ${p.tx!.nonce}` : 'After what\'s queued, or replace one of them'} @click=${(e: Event) => e.stopPropagation()}>
+    nonce ${p.tx!.nonce}
     <select aria-label=${`Nonce on ${chainName(p.chainId)}`} @change=${(e: any) => chooseNonce(p, e.target.value)}>
-      <option value="after" .selected=${choice === 'after'}>After queue (nonce ${after})</option>
-      <option value="replace" .selected=${choice === 'replace'}>Replace (nonce ${now})</option>
+      <option value="after" .selected=${!out.length}>Nonce ${after}: after the queue</option>
+      ${nonces.map(n => { const qs = p.queue!.filter(q => q.nonce === n); return html`<option value=${qs[0].safeTxHash} .selected=${n === p.tx!.nonce}>Nonce ${n}: replace ${said(qs)}</option>` })}
     </select>
   </span>`
+}
+
+/**
+ * What's queued on a Safe, beside the nonce this transaction takes: each one's nonce, what it does and its signatures
+ * (amber once it has enough to execute), struck through when this transaction takes its place. Opens in Safe{Wallet}.
+ */
+function queueView(p: Prep) {
+  const t = p.state!.threshold
+  return html`<span class="queue">${[...p.queue!].sort((a, b) => a.nonce - b.nonce).map(q => {
+    const n = signedBy(p, q), out = q.nonce === p.tx!.nonce, text = queuedText(p, q)
+    const tip = `Queued at nonce ${q.nonce}: ${text}, ${n} of ${t} signatures.${out ? ` This transaction replaces it${n >= t ? ', but anyone can execute it first' : ''}.` : n >= t ? ' Anyone can execute it.' : ''}`
+    return html`<a class=${out ? 'out' : ''} href=${safeLink(p, q.safeTxHash)!} target="_blank" rel="noopener" data-tip=${tip} @click=${(e: Event) => e.stopPropagation()}><span class="mono">${q.nonce}</span> ${text} <span class=${`mono ${n >= t ? 'warn' : ''}`}>${n}/${t}</span></a>`
+  })}</span>`
+}
+
+/** The same queued change on several Safes is kept or replaced on all of them at once: one line per kind of queued transaction. */
+function queueBar(flagged: Prep[]) {
+  const kinds = new Map<string, Map<Prep, Queued[]>>() // what it does → each Safe's queued transactions that do it, in nonce order
+  for (const p of flagged) {
+    for (const q of [...p.queue!].sort((a, b) => a.nonce - b.nonce)) {
+      const text = queuedText(p, q), safes = kinds.get(text) ?? new Map<Prep, Queued[]>()
+      kinds.set(text, safes.set(p, [...(safes.get(p) ?? []), q]))
+    }
+  }
+  return [...kinds].map(([text, safes]) => {
+    const all = [...safes], out = all.filter(([p, qs]) => qs.some(q => q.nonce === p.tx!.nonce))
+    return html`<div class="row queue-bar"><span class="grow">Queued on ${plural(all.length, 'Safe')}: <b>${text}</b></span><span class="segs">
+      <button class=${out.length ? 'seg' : 'seg on'} @click=${() => out.forEach(([p]) => chooseNonce(p, 'after'))}>Keep</button>
+      <button class=${out.length === all.length ? 'seg on' : 'seg'} @click=${() => all.filter(x => !out.includes(x)).forEach(([p, qs]) => chooseNonce(p, qs[0].safeTxHash))}>Replace</button>
+    </span></div>`
+  })
 }
 
 function reviewStage() {
@@ -1332,7 +1380,6 @@ function reviewStage() {
   const labels = Object.fromEntries(Object.entries(S.names).map(([n, a]) => [a.toLowerCase(), n]))
   const items: Item[] = ready.map(p => ({ tx: p.tx!, owners: p.state?.owners, threshold: p.state?.threshold }))
   const except = exceptions(items), flagged = S.prepared.filter(queuedAhead)
-  const allChoose = (c: NonceChoice, label: string) => html`<button class=${flagged.every(p => choiceOf(p) === c) ? 'seg on' : 'seg'} @click=${() => flagged.forEach(p => chooseNonce(p, c))}>${label}</button>`
   return html`<section class="card">
     ${!S.prepared.length ? html`<div class="muted">${S.preparing || S.looking.size ? 'Checking every Safe…' : ''}</div>` : html`
     <div class="summary">
@@ -1342,7 +1389,7 @@ function reviewStage() {
       ${loading.length ? html`<span class="muted">${loading.length} checking…</span>` : nothing}
     </div>
     ${ready.length ? reviewView(items, labels) : nothing}
-    ${flagged.length > 1 ? html`<div class="row queue-bar"><span class="grow">Queued ahead on ${plural(flagged.length, 'Safe')}</span><span class="segs">${allChoose('after', 'After queue')}${allChoose('replace', 'Replace')}</span></div>` : nothing}
+    ${flagged.length > 1 ? queueBar(flagged) : nothing}
     <div class="scroll"><table class="list"><tbody>${S.prepared.map((p, i) => {
       const k = prepKind(p), notes = p.notes
       const only = p.tx ? except(ready.indexOf(p)) : ''
@@ -1353,7 +1400,7 @@ function reviewStage() {
         <td>${chainChip(p.chainId)}</td>
         <td>${safeAddr(p.chainId, p.safe, labels)}</td>
         <td class="grow-cell small">
-          ${queuedAhead(p) ? nonceSelect(p) : nothing}
+          ${queuedAhead(p) ? html`${nonceSelect(p)}${queueView(p)}` : nothing}
           ${p.error ? html`<span class="bad">${p.error}</span> <button class="ghost retry" aria-label="Try again" @click=${(e: Event) => { e.stopPropagation(); retryPrepare(i) }}>↻</button>` : nothing}
           ${p.same ? html`<span class="muted">already queued; its signatures count</span>` : nothing}
           ${only ? html`<span>${only}</span>` : nothing}
@@ -1363,7 +1410,6 @@ function reviewStage() {
         <td>${p.tx ? disclose(open, `Details for ${chainName(p.chainId)}`, toggle) : nothing}</td>
       </tr>
       ${open ? html`<tr class="details"><td></td><td colspan="4">
-        ${queuedAhead(p) ? html`<div class="queued small"><span class="muted">Queued</span>${p.queue!.map(q => html`<a href=${safeLink(p, q.safeTxHash)!} target="_blank" rel="noopener">nonce ${q.nonce}</a>`)}</div>` : nothing}
         ${actionsView(p.tx!, labels)}
       </td></tr>` : nothing}`
     })}</tbody></table></div>

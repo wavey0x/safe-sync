@@ -696,18 +696,22 @@ export function applyOps(owners: string[], threshold: number, ops: OwnerOp[]) {
   return { owners: o, threshold: t }
 }
 
-export type Queued = { nonce: number; safeTxHash: Hex }
-export type NonceChoice = 'after' | 'replace'
+/** A transaction queued for a Safe: where, and (when the service was asked) what it does and which owners signed it. */
+export type Queued = { nonce: number; safeTxHash: Hex; to?: Address; value?: string; data?: Hex; operation?: number; signers?: Address[] }
+/** After everything queued, or the safeTxHash of the one queued transaction to replace. */
+export type NonceChoice = 'after' | Hex
 /**
  * The nonce for `tx` (built at the Safe's on-chain nonce), given what's already queued for the Safe. The same transaction
  * already queued keeps its nonce, so its signatures count. Otherwise nothing is replaced unless chosen: 'after' goes after
- * the last queued transaction, 'replace' takes the on-chain nonce and competes with whatever is queued there.
+ * the last queued transaction, and a queued transaction's hash takes that one's nonce and competes with it, leaving the
+ * rest of the queue where it is. A choice that's no longer queued is 'after'.
  */
 export function pickNonce(tx: Tx, queue: Queued[], choice: NonceChoice): { nonce: number; same?: true } {
   const pending = queue.filter(q => q.nonce >= tx.nonce)
   const same = pending.find(q => q.safeTxHash.toLowerCase() === safeTxHash({ ...tx, nonce: q.nonce }))
   if (same) return { nonce: same.nonce, same: true }
-  return { nonce: pending.length && choice === 'after' ? Math.max(...pending.map(q => q.nonce)) + 1 : tx.nonce }
+  const replaced = pending.find(q => q.safeTxHash.toLowerCase() === choice.toLowerCase())
+  return { nonce: replaced ? replaced.nonce : pending.length ? Math.max(...pending.map(q => q.nonce)) + 1 : tx.nonce }
 }
 
 /** Grouping key: identical payloads up to the Safe's own address. */

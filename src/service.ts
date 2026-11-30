@@ -2,7 +2,7 @@
 // confirmations land where Safe{Wallet} also sees them. Calls go straight from the browser
 // (CORS is open; no key needed) through one throttled queue that stays under the rate limit.
 import type { Address, Hex } from 'viem'
-import { chainOf, ZERO, type Tx } from './safe'
+import { chainOf, ZERO, type Queued, type Tx } from './safe'
 
 export const config = { service: {} as Record<number, string>, apiKey: '', gapMs: 1000 }
 
@@ -80,11 +80,12 @@ export async function atNonce(chainId: number, safe: Address, nonce: number): Pr
 
 /**
  * Other not-yet-executed transactions queued at or after `nonce`: trusted ones only (the service's default), since anyone
- * can post an unsigned proposal. They decide the nonce of a new transaction (pickNonce).
+ * can post an unsigned proposal. They decide the nonce of a new transaction (pickNonce), and the proposer sees what each
+ * one does and who signed it before choosing to replace it.
  */
-export async function queued(chainId: number, safe: Address, nonce: number): Promise<{ nonce: number; safeTxHash: Hex }[]> {
+export async function queued(chainId: number, safe: Address, nonce: number): Promise<Queued[]> {
   return (await list<ServiceTx>(chainId, `/v2/safes/${safe}/multisig-transactions/?executed=false&nonce__gte=${nonce}&limit=50`))
-    .map(t => ({ nonce: Number(t.nonce), safeTxHash: t.safeTxHash }))
+    .map(t => ({ nonce: Number(t.nonce), safeTxHash: t.safeTxHash, to: t.to, value: t.value, data: t.data ?? '0x', operation: t.operation, signers: (t.confirmations ?? []).map(c => c.owner) }))
 }
 
 const proposal = (tx: Tx, hash: Hex, sender: Address, signature: Hex) => api(tx.chainId, `/v2/safes/${tx.safe}/multisig-transactions/`, {

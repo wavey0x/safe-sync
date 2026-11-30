@@ -94,7 +94,8 @@ click once.
 - **Signatures aren't lost.** They're also kept in your browser and uploaded again whenever you open
   the link.
 - **Queued transactions are left alone.** A Safe with something already queued and signed gets the
-  next nonce after it, unless you choose to replace it.
+  next nonce after it, unless you choose to replace one. Review shows what each queued transaction does
+  and how many owners have signed it; replacing one takes its nonce and leaves the rest of the queue.
 - **A stopped chain isn't signed for.** A chain with no block for six hours, or an RPC stuck on an old
   one, shows as stopped rather than as the Safe it last held.
 - **Not only owners.** *Other transaction* takes a Safe{Wallet} transaction link or Transaction Builder

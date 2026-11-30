@@ -3,7 +3,7 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { createWalletClient, encodeFunctionData, http, parseAbi, publicActions, type Address, type Hex } from 'viem'
 import {
-  config, delegateTypedData, execData, executedAt, findSafe, normalizeSig, parseActions, parseTargets, payloadKey, pickNonce, prepareTarget, readSafe, safeTxHash, sigOwner,
+  config, delegateTypedData, execData, executedAt, findSafe, normalizeSig, ownerOps, parseActions, parseTargets, payloadKey, pickNonce, prepareTarget, readSafe, safeTxHash, sigOwner,
   totpNow, walletTypedData, type NonceChoice, type Prepared, type Tx,
 } from '../src/safe'
 import * as svc from '../src/service'
@@ -14,12 +14,17 @@ const enabled = !!Bun.which('anvil')
 let sb: Sandbox
 // Every test can run alone: whichever needs the prepared batch first prepares it.
 let preparing: Promise<Prepared[]> | undefined
-// The nonce as the app picks it: from what's queued, and the proposer's choice where something else is.
-const nonceBy = (choice: NonceChoice) => async (tx: Tx) => pickNonce(tx, svc.serviceUrl(tx.chainId) ? await svc.queued(tx.chainId, tx.safe, tx.nonce) : [], choice).nonce
-// This proposer replaces what's queued on Gnosis and Polygon, so every chain can execute.
+// The nonce as the app picks it: from what's queued, and the proposer's choice where something else is (after it all, or
+// in place of the queued transaction at `replace`, counted from the front of the queue).
+const nonceBy = (replace?: number) => async (tx: Tx) => {
+  const queue = svc.serviceUrl(tx.chainId) ? await svc.queued(tx.chainId, tx.safe, tx.nonce) : []
+  const choice: NonceChoice = (replace === undefined ? undefined : queue.sort((a, b) => a.nonce - b.nonce)[replace]?.safeTxHash) ?? 'after'
+  return pickNonce(tx, queue, choice).nonce
+}
+// This proposer replaces the first transaction queued on Gnosis and on Polygon, so every chain can execute.
 const prepareAll = () => (preparing ??= (async () => {
   const t = parseTargets(sb.targets), a = parseActions(sb.actions)
-  return Promise.all(t.targets.map(x => prepareTarget(x, a.actions, {}, nonceBy('replace'))))
+  return Promise.all(t.targets.map(x => prepareTarget(x, a.actions, {}, nonceBy(0))))
 })())
 
 beforeAll(async () => {
@@ -65,10 +70,16 @@ test.skipIf(!enabled)('prepare sorts the 16 Safes into ready and already applied
   expect(new Set(ready.map(p => payloadKey(p.tx!))).size).toBe(2)
   const orig = (await svc.getTx(1, ready.find(p => p.safe === sb.original)!.hash!))!
   expect(orig.confirmations.map(c => c.owner)).toEqual([OWNERS[1].address])
-  // Something else is queued on Gnosis (one) and Polygon (two): by default the nonce goes after it, replacing takes the on-chain one.
+  // Something else is queued on Gnosis (one) and Polygon (two): by default the nonce goes after it, replacing takes the
+  // nonce of the one replaced and leaves the other where it is.
   expect([nonce(100), nonce(137)]).toEqual([0, 0])
-  const after = (chainId: number, safe = sb.team) => prepareTarget({ chainId, safe }, a.actions, {}, nonceBy('after')).then(p => p.tx!.nonce)
-  expect(await Promise.all([after(100), after(137)])).toEqual([1, 2])
+  const at = (chainId: number, replace?: number, safe = sb.team) => prepareTarget({ chainId, safe }, a.actions, {}, nonceBy(replace)).then(p => p.tx!.nonce)
+  const after = (chainId: number, safe = sb.team) => at(chainId, undefined, safe)
+  expect(await Promise.all([after(100), after(137), at(137, 1)])).toEqual([1, 2, 1])
+  // The proposer sees what each queued transaction does and who signed it: a threshold change, signed by one owner.
+  const [first, second] = (await svc.queued(137, sb.team, 0)).sort((x, y) => x.nonce - y.nonce)
+  expect([first.nonce, second.nonce, first.signers]).toEqual([0, 1, [OWNERS[3].address]])
+  expect(ownerOps({ safe: sb.team, to: first.to!, value: first.value!, data: first.data!, operation: 0 })).toEqual([{ kind: 'threshold', n: 4 }])
   // The rotation already queued on the original Safe keeps its nonce either way, so its signature counts.
   expect(await after(1, sb.original)).toBe(3)
 }, 60_000)

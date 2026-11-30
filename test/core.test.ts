@@ -218,18 +218,23 @@ test('owner operations are read back and applied in their order: add C, then rep
   expect(ownerOps({ ...tx, data: packMultiSend([...built.calls, { to: a, value: 0n, data: '0x' }]) })).toBeNull()
 })
 
-test('the nonce never replaces a queued transaction unless chosen; the same transaction keeps its nonce', () => {
+test('the nonce never replaces a queued transaction unless chosen, and then only the one chosen; the same transaction keeps its nonce', () => {
   const tx: Tx = { chainId: 1, safe: ORIGINAL, nonce: 5, to: ORIGINAL, value: '0', data: '0x', operation: 0 }
-  const other = (nonce: number) => ({ nonce, safeTxHash: `0x${String(nonce).padStart(64, '0')}` as Hex })
+  const other = (nonce: number) => ({ nonce, safeTxHash: `0x${String(nonce).padStart(64, 'a')}` as Hex })
   expect(pickNonce(tx, [], 'after')).toEqual({ nonce: 5 })
   expect(pickNonce(tx, [other(5), other(6)], 'after')).toEqual({ nonce: 7 })
-  expect(pickNonce(tx, [other(5), other(6)], 'replace')).toEqual({ nonce: 5 })
+  expect(pickNonce(tx, [other(5), other(6)], other(5).safeTxHash)).toEqual({ nonce: 5 })
+  // The second of two queued: the first keeps its place ahead of this one.
+  expect(pickNonce(tx, [other(5), other(6)], other(6).safeTxHash.toUpperCase().replace('0X', '0x') as Hex)).toEqual({ nonce: 6 })
+  // The one chosen is no longer queued (executed, or deleted): nothing else is replaced in its place.
+  expect(pickNonce(tx, [other(5), other(6)], other(9).safeTxHash)).toEqual({ nonce: 7 })
+  expect(pickNonce(tx, [], other(5).safeTxHash)).toEqual({ nonce: 5 })
   expect(pickNonce(tx, [other(5), other(8)], 'after')).toEqual({ nonce: 9 }) // after the last one, not into a gap
   expect(pickNonce(tx, [other(3)], 'after')).toEqual({ nonce: 5 }) // below the on-chain nonce: already used up
   // Someone already queued this exact transaction at 6: keep it, whatever the choice.
   const mine = { nonce: 6, safeTxHash: safeTxHash({ ...tx, nonce: 6 }).toUpperCase().replace('0X', '0x') as Hex }
   expect(pickNonce(tx, [other(5), mine, other(7)], 'after')).toEqual({ nonce: 6, same: true })
-  expect(pickNonce(tx, [other(5), mine], 'replace')).toEqual({ nonce: 6, same: true })
+  expect(pickNonce(tx, [other(5), mine], other(5).safeTxHash)).toEqual({ nonce: 6, same: true })
 })
 
 test('a chain with no block for hours is an error, not a Safe: its RPC still answers, with an old snapshot', async () => {

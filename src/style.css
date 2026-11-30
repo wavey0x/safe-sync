@@ -143,7 +143,9 @@ details summary { cursor: pointer; color: var(--muted); font-size: 12px; }
 .pick-nonce:hover { box-shadow: inset 0 0 0 1px var(--accent); } .pick-nonce:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
 .pick-nonce.warn, .pick-nonce.warn:hover { box-shadow: inset 0 0 0 1px var(--warn); }
 .queue-bar { flex-wrap: wrap; } .queue-bar .grow { flex: 1 0 auto; }
-.queued { display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 4px 0 2px; }
+/* What's queued on a Safe, after the nonce this transaction takes: struck through when it takes that one's place */
+.queue { display: inline-flex; flex-wrap: wrap; gap: 0 12px; margin: 0 10px; vertical-align: bottom; }
+.queue a { color: var(--muted); text-decoration: none; white-space: nowrap; } .queue a:hover { color: var(--fg); } .queue a.out { text-decoration: line-through; }
 .retry { padding: 0 6px; }
 pre { margin: 6px 0 0; white-space: pre-wrap; }
 /* A row's chevron: a button in its own right, lit up while the row is hovered, turned down when open */
