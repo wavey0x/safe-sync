@@ -74,6 +74,13 @@ a.count { color: inherit; text-decoration: none; } a.count:hover { color: var(--
 .acts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 14px; align-items: baseline; font-size: 15px; }
 .acts .verb { color: var(--muted); font-size: 13px; } .acts .in { color: var(--good); } .acts .out { color: var(--bad); }
 .acts .in .label, .acts .out .label { color: inherit; } /* a name is the colour of its side: red out, green in */
+.swap-pair { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) 1em minmax(0, 1fr); align-items: start; gap: 0 8px; max-width: 32rem; }
+.swap-head { color: var(--muted); }
+.swap-head > :last-child { grid-column: 3; }
+.swap-head span { font-size: 12px; }
+.swap-signer { display: grid; justify-items: start; min-width: 0; }
+.swap-signer b { font-weight: 600; overflow-wrap: anywhere; max-width: 100%; }
+@media (max-width: 360px) { .swap-pair { column-gap: 2px; } }
 .kept { display: flex; flex-wrap: wrap; gap: 4px 14px; padding-top: 6px; font-size: 13px; }
 details summary { cursor: pointer; color: var(--muted); font-size: 12px; }
 .actions-detail { display: grid; gap: 6px; padding: 4px 0 10px; }

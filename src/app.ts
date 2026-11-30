@@ -1015,6 +1015,13 @@ const actionsView = (tx: Tx, labels: Record<string, string>) => html`<div class=
 
 const OWNER_FNS = ['swapOwner', 'addOwnerWithThreshold', 'removeOwner', 'changeThreshold']
 
+function swapSigner(address: string, labels: Record<string, string>, side: 'out' | 'in') {
+  const name = labels[address.toLowerCase()]
+  return html`<span class=${`swap-signer ${side}`} role="group" aria-label=${side === 'out' ? 'Outgoing signer' : 'Incoming signer'}>
+    ${name ? html`<b dir="auto">${name}</b>` : nothing}${addr(address, {})}
+  </span>`
+}
+
 /**
  * One line per call in the calldata: a verb and what it acts on. Owner calls skip encoding details such as prevOwner
  * and show the threshold only where they change it; `cur` carries the Safe's threshold through its steps.
@@ -1025,7 +1032,8 @@ function intent(s: Step, labels: Record<string, string>, cur: { t?: number }): {
   const threshold = (n: number) => { const was = cur.t; cur.t = n; return was === n ? '' : was === undefined ? `threshold ${n}` : `threshold ${was} → ${n}` }
   const note = (t: string) => (t ? html`<span class="muted aside">${t}</span>` : nothing)
   if (s.target === 'self' && s.op === 0) {
-    if (s.fn === 'swapOwner') return { key: `swap ${a.oldOwner} ${a.newOwner}`, verb: 'Swap', view: html`${who(a.oldOwner, 'out')} <span class="muted">→</span> ${who(a.newOwner, 'in')}` }
+    if (s.fn === 'swapOwner') return { key: `swap ${a.oldOwner} ${a.newOwner}`, verb: 'Swap',
+      view: html`${swapSigner(a.oldOwner, labels, 'out')}<span class="muted" aria-hidden="true">→</span>${swapSigner(a.newOwner, labels, 'in')}` }
     if (s.fn === 'addOwnerWithThreshold') { const t = threshold(Number(a._threshold)); return { key: `add ${a.owner} ${t}`, verb: 'Add', view: html`${who(a.owner, 'in')}${note(t)}` } }
     if (s.fn === 'removeOwner') { const t = threshold(Number(a._threshold)); return { key: `remove ${a.owner} ${t}`, verb: 'Remove', view: html`${who(a.owner, 'out')}${note(t)}` } }
     if (s.fn === 'changeThreshold') { const t = threshold(Number(a._threshold)) || `threshold ${a._threshold}`; return { key: `set ${t}`, verb: 'Set', view: t } }
@@ -1069,7 +1077,9 @@ function reviewView(items: Item[], labels: Record<string, string>) {
     const kept = unchanged(g.items)
     return html`<div class="change">
       ${groups.size > 1 ? html`<div class="muted small">On ${plural(g.items.length, 'Safe')}: ${g.items.map(i => chainChip(i.tx.chainId))}</div>` : nothing}
-      <div class="acts">${g.lines.map(l => html`<span class="verb">${l.verb}</span><span>${l.view}</span>`)}</div>
+      <div class="acts">${g.lines.map((l, i) => l.verb === 'Swap' ? html`
+        ${g.lines[i - 1]?.verb !== 'Swap' ? html`<div class="swap-pair swap-head" aria-hidden="true"><span>Outgoing</span><span>Incoming</span></div>` : nothing}
+        <div class="swap-pair">${l.view}</div>` : html`<span class="verb">${l.verb}</span><span>${l.view}</span>`)}</div>
       ${kept.length ? html`<details><summary>${plural(kept.length, 'unchanged owner')}</summary><div class="kept">${kept.map(o => html`<span>${addr(getAddress(o), labels)}</span>`)}</div></details>` : nothing}
     </div>`
   })
@@ -1083,11 +1093,12 @@ function unchanged(items: Item[]): string[] {
   return applyOps(before, items[0].threshold!, ops[0]!).owners.filter(o => before.includes(o))
 }
 
-/** Per-Safe exceptions: a row only says what it changes when that differs from what most Safes change. */
+/** Only flag exceptional changes beyond simple swaps, which are already listed by Safe in the review. */
 function exceptions(items: Item[]) {
-  const texts = items.map(i => { const o = ownerOps(i.tx); return o ? changeText(o, i.threshold) : '' })
+  const ops = items.map(i => ownerOps(i.tx))
+  const texts = ops.map((o, i) => o ? changeText(o, items[i].threshold) : '')
   const common = mostCommon(texts)
-  return (i: number) => (texts[i] && texts[i] !== common ? texts[i] : '')
+  return (i: number) => (texts[i] !== common && ops[i]?.some(op => op.kind !== 'swap') ? texts[i] : '')
 }
 
 // ---------------------------------------------------------------- compose view
@@ -1563,6 +1574,7 @@ function batchView() {
       // While a Safe is being read, its count and conflicts may be about to change, so they wait (its mark spins).
       const reading = loadingRow(r) && r !== S.current
       const conflict = !reading && r.others.some(o => !o.isExecuted) && needsWork(r)
+      const conflictText = `Another transaction is queued at nonce ${r.tx.nonce}`
       const toggle = () => { r.open = !r.open; update() }
       return html`<tr class=${`click ${r === S.current ? 'active' : ''} ${st.kind === 'executed' ? 'done' : ''}`} @click=${toggle}>
         <td class="ico-cell">${icon(r, st)}</td>
@@ -1571,7 +1583,7 @@ function batchView() {
         <td class="grow-cell">
           ${reading ? nothing : r === S.current && r.phase ? html`<i class="small">${r.phase}…</i>` : st.kind === 'collecting' ? sigCount(r, st) : st.kind === 'ready' ? readyCell(r, st)
           : st.kind === 'executed' ? nothing : r.execHash ? html`<i class="small muted">${st.text}</i>` : html`<span class=${KIND_CLASS[st.kind]}>${st.text}</span>`}
-          ${conflict ? html`<span class="small warn aside" data-tip=${`Competes with another transaction at nonce ${r.tx.nonce}`}>⚠ conflict</span>` : nothing}
+          ${conflict ? html`<span class="small warn aside" role="img" aria-label=${conflictText} data-tip=${conflictText}>⚠</span>` : nothing}
           ${except(S.rows.indexOf(r)) ? html`<div class="small">${except(S.rows.indexOf(r))}</div>` : nothing}
         </td>
         <td class="row-actions">
@@ -1583,7 +1595,7 @@ function batchView() {
       ${r.open ? html`<tr class="details"><td></td><td colspan="4">
         <div class="actions-detail">${steps(describe(r.tx), b.labels)}</div>
         <div class="kv">
-          <span>nonce</span><span class="mono">${r.tx.nonce}</span>
+          <span>nonce</span><span><span class="mono">${r.tx.nonce}</span>${conflict ? html` <span class="warn">Another transaction is queued at this nonce</span>` : nothing}</span>
           <span>to</span>${copyable(r.tx.to, 'Copy address')}
           <span>value</span><span class="mono">${r.tx.value}</span>
           <span>operation</span><span>${r.tx.operation === 1 ? 'DELEGATECALL (1)' : 'CALL (0)'}</span>
