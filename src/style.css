@@ -79,7 +79,7 @@ a.count { color: inherit; text-decoration: none; } a.count:hover { color: var(--
 .swap-head > :last-child { grid-column: 3; }
 .swap-head span { font-size: 12px; }
 .swap-signer { display: grid; justify-items: start; min-width: 0; }
-.swap-signer .name { overflow-wrap: anywhere; max-width: 100%; }
+.swap-signer .name { font-size: 12.5px; overflow-wrap: anywhere; max-width: 100%; } /* the size of the address under it */
 @media (max-width: 360px) { .swap-pair { column-gap: 2px; } }
 .kept { display: flex; flex-wrap: wrap; gap: 4px 14px; padding-top: 6px; font-size: 13px; }
 details summary { cursor: pointer; color: var(--muted); font-size: 12px; }
