@@ -11,8 +11,8 @@ const WEB3ICONS = `${REPO}/packages/core/src/svgs/networks/background`
 const ICON: Record<number, string> = {
   1: 'ethereum', 10: 'optimism', 25: 'cronos', 50: 'xdc', 56: 'binance-smart-chain', 100: 'gnosis', 130: 'unichain',
   137: 'polygon', 143: 'monad', 146: 'sonic', 196: 'x-layer', 204: 'binance-smart-chain', 250: 'fantom', 252: 'fraxtal',
-  324: 'zksync', 480: 'world', 988: 'stable', 999: 'hyper-evm', 1088: 'metis-andromeda', 1101: 'polygon-zkevm',
-  1135: 'lisk', 1284: 'moonbeam', 1329: 'sei-network', 1868: 'soneium', 1923: 'swell', 2222: 'kava', 3338: 'peaq',
+  324: 'zksync', 480: 'world', 988: 'stable', 999: 'hyper-evm', 1088: 'metis-andromeda',
+  1135: 'lisk', 1329: 'sei-network', 1868: 'soneium', 1923: 'swell', 2222: 'kava', 3338: 'peaq',
   4217: 'tempo', 4326: 'mega-eth', 4663: 'robinhood', 5000: 'mantle', 5042: 'arc', 7777777: 'zora', 8217: 'kaia',
   8453: 'base', 9745: 'plasma', 25363: 'fluent', 33139: 'apechain', 34443: 'mode', 42161: 'arbitrum-one',
   42170: 'arbitrum-nova', 42220: 'celo', 42793: 'etherlink', 43111: 'hemi', 43114: 'avalanche', 57073: 'ink',

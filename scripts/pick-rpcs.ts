@@ -26,7 +26,7 @@ const COMMUNITY: Record<number, [string, string, string]> = {
   167000: ['https://transaction-taiko.safe.protofire.io', 'https://app.safe.protofire.io', 'tko-mainnet'], // Protofire
 }
 // Popular chains without an official service (a community one above, or signatures travel as a pasted bundle).
-const EXTRA = [252, 167000, 42793, 2222, 239, 81457, 34443, 7777777, 250, 1088, 1284, 1329, 1868, 1923, 1135, 1101, 42170, 60808, 25, 33139, 98866]
+const EXTRA = [252, 167000, 42793, 2222, 239, 81457, 34443, 7777777, 250, 1088, 1329, 1868, 1923, 1135, 42170, 60808, 25, 33139, 98866]
 
 type Rec = { chainId: number; name: string; shortName: string; nativeCurrency: { symbol: string }; rpc: { url: string; tracking?: string }[]; explorers?: { url: string }[] }
 const list: Rec[] = await (await fetch('https://chainlist.org/rpcs.json')).json()
