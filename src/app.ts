@@ -1018,7 +1018,7 @@ const OWNER_FNS = ['swapOwner', 'addOwnerWithThreshold', 'removeOwner', 'changeT
 function swapSigner(address: string, labels: Record<string, string>, side: 'out' | 'in') {
   const name = labels[address.toLowerCase()]
   return html`<span class=${`swap-signer ${side}`} role="group" aria-label=${side === 'out' ? 'Outgoing signer' : 'Incoming signer'}>
-    ${name ? html`<b dir="auto">${name}</b>` : nothing}${addr(address, {})}
+    ${name ? html`<span class="name" dir="auto">${name}</span>` : nothing}${addr(address, {})}
   </span>`
 }
 

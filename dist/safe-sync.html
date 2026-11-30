@@ -87,7 +87,7 @@ a.count { color: inherit; text-decoration: none; } a.count:hover { color: var(--
 .swap-head > :last-child { grid-column: 3; }
 .swap-head span { font-size: 12px; }
 .swap-signer { display: grid; justify-items: start; min-width: 0; }
-.swap-signer b { font-weight: 600; overflow-wrap: anywhere; max-width: 100%; }
+.swap-signer .name { overflow-wrap: anywhere; max-width: 100%; }
 @media (max-width: 360px) { .swap-pair { column-gap: 2px; } }
 .kept { display: flex; flex-wrap: wrap; gap: 4px 14px; padding-top: 6px; font-size: 13px; }
 details summary { cursor: pointer; color: var(--muted); font-size: 12px; }
@@ -369,7 +369,7 @@ threshold ${o[2]}`;if(n==="changeThreshold")return`threshold ${o[0]}`}catch{}ret
   ${$3(Jr(e),t)}
   ${e.operation===1?b`<div class="muted small">Sent as delegatecall via <span data-tip=${e.to}>MultiSend</span></div>`:T}
 </div>`,N3=["swapOwner","addOwnerWithThreshold","removeOwner","changeThreshold"];function r3(e,t,r){let n=t[e.toLowerCase()];return b`<span class=${`swap-signer ${r}`} role="group" aria-label=${r==="out"?"Outgoing signer":"Incoming signer"}>
-    ${n?b`<b dir="auto">${n}</b>`:T}${At(e,{})}
+    ${n?b`<span class="name" dir="auto">${n}</span>`:T}${At(e,{})}
   </span>`}function L4(e,t,r){let n=Object.fromEntries(e.args),o=(c,f)=>b`<span class=${f}>${At(c,t)}</span>`,s=(c)=>{let f=r.t;return r.t=c,f===c?"":f===void 0?`threshold ${c}`:`threshold ${f} → ${c}`},a=(c)=>c?b`<span class="muted aside">${c}</span>`:T;if(e.target==="self"&&e.op===0){if(e.fn==="swapOwner")return{key:`swap ${n.oldOwner} ${n.newOwner}`,verb:"Swap",view:b`${r3(n.oldOwner,t,"out")}<span class="muted" aria-hidden="true">→</span>${r3(n.newOwner,t,"in")}`};if(e.fn==="addOwnerWithThreshold"){let c=s(Number(n._threshold));return{key:`add ${n.owner} ${c}`,verb:"Add",view:b`${o(n.owner,"in")}${a(c)}`}}if(e.fn==="removeOwner"){let c=s(Number(n._threshold));return{key:`remove ${n.owner} ${c}`,verb:"Remove",view:b`${o(n.owner,"out")}${a(c)}`}}if(e.fn==="changeThreshold"){let c=s(Number(n._threshold))||`threshold ${n._threshold}`;return{key:`set ${c}`,verb:"Set",view:c}}}let i=e.target==="self"?b`this Safe`:At(e.target,t);return{key:JSON.stringify([e.target,e.fn,e.args,String(e.value),e.op,e.raw]),verb:e.op===1?b`<b class="bad">Delegatecall</b>`:"Call",view:b`<span class="fn">${e.fn}</span>${e.args.length?b`(${e.args.map(([c,f],l)=>b`${l?", ":""}<span class="muted">${c}</span> ${H3(f,t)}`)})`:T} on ${i}${e.value?b` with ${e.value.toString()} wei`:T}`}}function wp(e,t){let r=(s)=>e.filter((a)=>a.kind===s).length,n=[r("swap")&&`swap ${fe(r("swap"),"owner")}`,r("add")&&`add ${fe(r("add"),"owner")}`,r("remove")&&`remove ${fe(r("remove"),"owner")}`].filter(Boolean),o=t===void 0?void 0:Wu([],t,e).threshold;if(o!==void 0&&o!==t)n.push(`threshold ${t} → ${o}`);return n.join(", ")}var z3=(e)=>[...e.reduce((t,r)=>t.set(r,(t.get(r)??0)+1),new Map)].sort((t,r)=>r[1]-t[1])[0]?.[0],O4=(e)=>Jr(e).some((t)=>t.target==="self"&&N3.includes(t.fn));function L3(e,t){if(e.some((n)=>O4(n.tx)&&!n.failed&&(!n.owners||n.threshold===void 0)))return b`<div class="change"><div class="small busy"><i class="spin"></i>Reading every Safe…</div></div>`;let r=new Map;for(let n of e){let o={t:n.done?void 0:n.threshold},s=Jr(n.tx).map((c)=>L4(c,t,o)),a=s.map((c)=>c.key).join(`
 `),i=r.get(a)??{items:[],lines:s};i.items.push(n),r.set(a,i)}return[...r.values()].map((n)=>{let o=F4(n.items);return b`<div class="change">
       ${r.size>1?b`<div class="muted small">On ${fe(n.items.length,"Safe")}: ${n.items.map((s)=>Na(s.tx.chainId))}</div>`:T}
