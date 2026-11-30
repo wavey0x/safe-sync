@@ -1,9 +1,9 @@
 import { expect, test } from 'bun:test'
-import { concat, encodeAbiParameters, getAddress, hashTypedData, keccak256, toHex, type Address, type Hex } from 'viem'
+import { concat, decodeFunctionData, encodeAbiParameters, encodeFunctionResult, getAddress, hashTypedData, keccak256, toHex, type Address, type Hex } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
 import {
-  applyOps, pickNonce, settingsFrom, batchId, buildCalls, ownerOps, decodeBatch, delegateHash, delegateTypedData, describe, encodeBatch, linesFromTx, linesFromTxBuilder,
-  normalizeSig, packMultiSend, packSigs, parseActions, parseProposersPath, parseTargets, payloadKey, proposersPath, safeTxHash, sigOwner, unpackMultiSend,
+  applyOps, pickNonce, settingsFrom, batchId, buildCalls, config, ownerOps, decodeBatch, delegateHash, delegateTypedData, describe, encodeBatch, findSafe, isStale, linesFromTx, linesFromTxBuilder,
+  normalizeSig, packMultiSend, packSigs, parseActions, parseProposersPath, parseTargets, payloadKey, proposersPath, readSafe, SAFE_ABI, safeTxHash, sigOwner, staleness, unpackMultiSend,
   walletTypedData, type Tx,
 } from '../src/safe'
 
@@ -230,6 +230,32 @@ test('the nonce never replaces a queued transaction unless chosen; the same tran
   const mine = { nonce: 6, safeTxHash: safeTxHash({ ...tx, nonce: 6 }).toUpperCase().replace('0X', '0x') as Hex }
   expect(pickNonce(tx, [other(5), mine, other(7)], 'after')).toEqual({ nonce: 6, same: true })
   expect(pickNonce(tx, [other(5), mine], 'replace')).toEqual({ nonce: 6, same: true })
+})
+
+test('a chain with no block for hours is an error, not a Safe: its RPC still answers, with an old snapshot', async () => {
+  const now = Date.now(), hour = 3_600_000
+  expect([staleness(now - 5 * hour, now), staleness(now - 13 * hour, now), staleness(now - 112 * 24 * hour - hour, now)]).toEqual([undefined, 'No block for 13 hours', 'No block for 112 days'])
+  expect([isStale('No block for 13 hours'), isStale('HTTP request failed'), isStale(undefined)]).toEqual([true, false, false])
+  // An RPC that answers every read of a Safe, with its newest block as old as `age`.
+  let age = 0
+  const safe = { VERSION: '1.4.1', getOwners: [ORIGINAL], getThreshold: 1n, nonce: 7n } as Record<string, any>
+  const server = Bun.serve({
+    hostname: '127.0.0.1', port: 0,
+    async fetch(req) {
+      const { id, method, params } = await req.json()
+      const read = () => { const { functionName } = decodeFunctionData({ abi: SAFE_ABI, data: params[0].data }); return encodeFunctionResult({ abi: SAFE_ABI, functionName, result: safe[functionName] } as any) }
+      const result = method === 'eth_getCode' ? '0x60' : method === 'eth_getBlockByNumber' ? { number: '0x1', timestamp: toHex(Math.floor((Date.now() - age) / 1000)), transactions: [] } : read()
+      return Response.json({ jsonrpc: '2.0', id, result })
+    },
+  })
+  config.rpc[990001] = server.url.toString()
+  try {
+    expect(await readSafe(990001, ORIGINAL)).toEqual({ version: '1.4.1', owners: [ORIGINAL], threshold: 1, nonce: 7 })
+    age = 112 * 24 * hour + hour
+    await expect(readSafe(990001, ORIGINAL)).rejects.toThrow('No block for 112 days')
+    // Found, with the reason: not left out as if the Safe weren't on that chain.
+    expect(await findSafe(ORIGINAL, 8000, [990001])).toEqual([{ chainId: 990001, safe: ORIGINAL, error: 'No block for 112 days' }])
+  } finally { delete config.rpc[990001]; server.stop(true) }
 })
 
 test('saved settings read in the current format and the older text lines; anything unreadable is dropped', () => {

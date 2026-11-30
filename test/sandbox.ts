@@ -229,10 +229,15 @@ if (import.meta.main) {
   const link = `/#${await encodeBatch({ title: `Sandbox batch on ${txs.length} Safes`, created: Date.now(), txs, labels: {}, src: draft })}`
   // fast: the app drops its Safe service pacing (src/app.ts) and the sandbox wallet stops waiting before it answers.
   const cfg = `window.__SANDBOX__=${JSON.stringify({ runId, rpcs: sb.rpc, accounts: labels, settings: sb.settings, draft, walletOnly: !simple, fast, link })};`
+  // Anvil makes a block only for a transaction, and the app takes a chain with no block for hours as stopped: a sandbox
+  // left running gets a fresh block on every chain each hour, and whenever the page is loaded.
+  const mine = () => Promise.all(Object.values(sb.rpc).map(url => fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'evm_mine', params: [] }) }).catch(() => {})))
+  setInterval(mine, 3_600_000)
   const server = Bun.serve({
     port,
     async fetch(req) {
       if (new URL(req.url).pathname === '/link') return Response.redirect(link, 302)
+      await mine()
       // Read on every request, so a rebuild (or a wallet edit) shows on reload.
       const boot = `${cfg}\n${await Bun.file(`${root}test/sandbox-wallet.js`).text()}`
       const html = (await Bun.file(`${root}dist/safe-sync.html`).text()).replace('<head>', () => `<head><script>${boot}</script>`)

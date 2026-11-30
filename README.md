@@ -95,6 +95,8 @@ click once.
   the link.
 - **Queued transactions are left alone.** A Safe with something already queued and signed gets the
   next nonce after it, unless you choose to replace it.
+- **A stopped chain isn't signed for.** A chain with no block for six hours, or an RPC stuck on an old
+  one, shows as stopped rather than as the Safe it last held.
 - **Not only owners.** *Other transaction* takes a Safe{Wallet} transaction link or Transaction Builder
   JSON and repeats it on every Safe.
 - **Proposers** can propose a link's transactions; their signature doesn't count toward the threshold.

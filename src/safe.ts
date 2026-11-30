@@ -298,12 +298,26 @@ export async function resolveNames(actions: Action[]): Promise<Record<string, Ad
 
 export type SafeState = { version: string; owners: Address[]; threshold: number; nonce: number }
 
+// A chain with no block for this long has stopped, or its RPC has: what it says about a Safe is an old snapshot, not
+// the Safe's state. Hours, because a quiet chain that makes blocks only for transactions goes minutes without one.
+export const STALE_MS = 6 * 3_600_000
+/** "No block for 112 days", when the chain's newest block (its time, in ms) is too old to trust what was read with it. */
+export function staleness(blockTime: number, now = Date.now()): string | undefined {
+  const hours = Math.floor((now - blockTime) / 3_600_000)
+  if (now - blockTime <= STALE_MS) return undefined
+  return `No block for ${hours < 48 ? `${hours} hours` : `${Math.floor(hours / 24)} days`}`
+}
+export const isStale = (error?: string) => !!error?.startsWith('No block for ')
+
+/** A Safe as its chain has it now: a chain that has stopped making blocks is an error, not a Safe. */
 export async function readSafe(chainId: number, safe: Address): Promise<SafeState> {
   const c = client(chainId)
   const read = (functionName: any) => c.readContract({ address: safe, abi: SAFE_ABI, functionName }) as Promise<any>
   const code = await c.getCode({ address: safe })
   if (!code || code === '0x') throw new Error('No contract at this address')
-  const [version, owners, threshold, nonce] = await Promise.all([read('VERSION'), read('getOwners'), read('getThreshold'), read('nonce')])
+  const [version, owners, threshold, nonce, head] = await Promise.all([read('VERSION'), read('getOwners'), read('getThreshold'), read('nonce'), c.getBlock()])
+  const stale = staleness(Number(head.timestamp) * 1000)
+  if (stale) throw new Error(stale)
   return { version, owners, threshold: Number(threshold), nonce: Number(nonce) }
 }
 
