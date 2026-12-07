@@ -305,6 +305,48 @@ async function fakeSourcify(p: Page, answer: (chainId: number, address: string, 
   return asked
 }
 
+test.skipIf(!enabled)('owner calls use the common verified ABI review and group by exact calldata', async () => {
+  const safe = sb.team, implementation = A4.address
+  const abi = parseAbi(['function swapOwner(address prevOwner, address oldOwner, address newOwner)'])
+  const first = encodeFunctionData({ abi, functionName: 'swapOwner', args: [A0.address, A1.address, EXECUTOR.address] })
+  const second = encodeFunctionData({ abi, functionName: 'swapOwner', args: [A4.address, A1.address, EXECUTOR.address] })
+  const tx = (chainId: number, data: Hex): Tx => ({ chainId, safe, to: safe, data, nonce: 0, operation: 0, value: '0' })
+  const batch: Batch = { title: 'Review calldata', created: Date.now(), labels: {}, src: null, signing: 'link', txs: [tx(ONE, first), tx(ONE, second), tx(TWO, first)] }
+  const p = await chrome.page()
+  const requests = await fakeSourcify(p, (chainId, address, fields) => {
+    const base = { chainId: String(chainId), address, match: 'exact_match', runtimeMatch: 'exact_match', creationMatch: 'exact_match' }
+    if (chainId === TWO) return { status: 404 }
+    if (address === safe && fields === 'proxyResolution') return { body: { ...base, proxyResolution: { isProxy: true, implementations: [{ address: implementation, name: 'Safe' }] } } }
+    if (address === safe) return { body: { ...base, abi: [], compilation: { name: 'SafeProxy' } } }
+    if (address === implementation) return { body: { ...base, abi, compilation: { name: 'Safe' } } }
+    throw new Error('Unexpected Sourcify target ' + address)
+  })
+  await p.go(`${app}#${await encodeBatch(batch)}`)
+  await p.until(p.button('Load verified details'), 'optional ABI lookup')
+  expect(requests).toHaveLength(0)
+  const summary = () => p.js("return [...document.querySelectorAll('.change')].map(el => el.innerText.replace(/\\s+/g,' '))") as Promise<string[]>
+  expect((await summary()).join(' ')).toContain(first.slice(0, 10))
+  expect((await summary()).join(' ')).not.toContain('swapOwner')
+  await p.click('Load verified details')
+  await p.until("document.querySelectorAll('.change .verified').length === 2 && document.querySelector('.undecoded')", 'two verified calls and one unknown call')
+  const groups = await summary()
+  expect(groups).toHaveLength(3)
+  expect(groups[0]).toContain('swapOwner(prevOwner')
+  expect(groups[0]).toContain(short(A0.address))
+  expect(groups[1]).toContain(short(A4.address))
+  for (const group of groups.slice(0, 2)) {
+    expect(group).toContain('oldOwner'); expect(group).toContain('newOwner')
+    expect(group).toContain('this Safe'); expect(group).not.toContain('Outgoing')
+  }
+  expect(groups[2]).toContain('Unknown call')
+  expect(requests).toHaveLength(4) // two contracts on ONE, plus its proxy resolution; one missing contract on TWO
+  expect(requests.every(r => !r.url.toString().includes(first.slice(2, 10)) && r.url.hash === '')).toBe(true)
+  await p.js("document.querySelector('button[aria-label^=\"Details for\"]').click()")
+  const detail = await p.js("return document.querySelector('tr.details').innerText")
+  for (const value of ['swapOwner', 'prevOwner', A0.address, A1.address, EXECUTOR.address, implementation.slice(0, 6), 'View verified source']) expect(detail).toContain(value)
+  await leave(p)
+}, 45_000)
+
 test.skipIf(!enabled)("before any wallet: calls decoded by their contracts' verified ABIs, from Sourcify only once a link batch asks, anything else flagged with its bytes", async () => {
   sb.service.requests.length = 0 // the ordinary link before this one does read the service
   const SAFE = sb.team, [VAULT, PROXY, IMPL, UNVERIFIED, OFFLINE] = ['1a', '2b', '3c', '4d', '5e'].map(b => getAddress(`0x${b.repeat(20)}`))

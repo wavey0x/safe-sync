@@ -45,11 +45,12 @@ service, or one of the [two ways without it](#without-the-safe-service).
 
 Each Safe is compared with the target on its own and gets only the calls it's missing. Here base was
 half rotated, bnb had dropped a signer without adding the new one, mantle had an extra owner and arb1
-a lower threshold. Linea already matches, so it's skipped.
+a lower threshold. Linea already matches, so it's skipped. In this sandbox screenshot, local ABI fixtures
+stand in for Sourcify. The review shows the function and every encoded argument for each group of calls.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/3-review-dark.png">
-  <img src="docs/3-review-light.png" width="700" alt="13 ready to sign, 1 already in sync: two swaps on 9 Safes, and different calls for bnb, mantle, base and arb1">
+  <img src="docs/3-review-light.png" width="700" alt="Review for 13 Safes, showing the decoded functions and arguments for each group">
 </picture>
 
 ### 4. Sign it in one sitting
@@ -120,9 +121,9 @@ refuses the link instead of using the Safe service. Before choosing:
 - On-chain approvals are public as soon as they're sent, and stay on-chain after execution.
 
 Whichever way approvals come back, the link shows what each Safe's transaction does before anyone
-connects a wallet, read from its exact bytes. Safe Sync decodes the Safe's own functions and MultiSend
-itself. Any other contract's call is decoded with the ABI [Sourcify](https://sourcify.dev) has verified
-for that address on that chain, and only if the bytes are exactly what one of its functions encodes. The
+connects a wallet. Safe Sync unpacks MultiSend in execution order. It decodes each call, including calls
+to the Safe itself, with the ABI [Sourcify](https://sourcify.dev) verified for the target on that chain.
+The calldata must match the function's encoding exactly. The
 review shows the function, named arguments with exact values (arrays and tuples keep their shape), and
 whether Sourcify matched the deployed code exactly or all but its metadata. A proxy without the function
 is decoded by the one implementation Sourcify resolves it to, shown beside it and read again for each

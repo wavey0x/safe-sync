@@ -4,8 +4,8 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createWalletClient, http, type Address } from 'viem'
-import { decodeBatch, execData, normalizeSig, parseActions, prepareTarget, safeTxHash, walletTypedData, type Tx } from '../src/safe'
+import { createPublicClient, createWalletClient, getAddress, http, type Address } from 'viem'
+import { decodeBatch, execData, normalizeSig, parseActions, prepareTarget, SAFE_ABI, safeTxHash, walletTypedData, type Tx } from '../src/safe'
 import * as svc from '../src/service'
 import { ACCOUNTS, INCOMING, OWNERS, startSandbox } from '../test/sandbox'
 
@@ -40,9 +40,25 @@ const cfg = {
 }
 // The sandbox wallet's box stays in the page (it picks the account) but out of the picture.
 const hide = '<style>html { padding-bottom: 0 !important } html > div:not(.tip) { display: none !important }</style>'
+// The local proxy isn't published on Sourcify. Serve its sandbox ABI and proxy route only to the screenshot browser.
+const storage = await createPublicClient({ transport: http(sb.rpc[1]) }).getStorageAt({ address: team, slot: '0x0' })
+if (!storage) throw new Error('Missing sandbox Safe implementation')
+const singleton = getAddress('0x' + storage.slice(-40))
 const server = Bun.serve({
   port: 0,
-  async fetch() {
+  async fetch(req) {
+    const url = new URL(req.url)
+    if (url.pathname.startsWith('/server/v2/contract/')) {
+      const [, , , , chainId, address] = url.pathname.split('/')
+      const record = { chainId, address, match: 'exact_match', runtimeMatch: 'exact_match', creationMatch: 'exact_match' }
+      if (address === team && url.searchParams.get('fields') === 'proxyResolution') {
+        return Response.json({ ...record, proxyResolution: { isProxy: true, implementations: [{ address: singleton, name: 'GnosisSafeL2' }] } })
+      }
+      if (address === team || address === singleton) {
+        return Response.json({ ...record, abi: address === team ? [] : SAFE_ABI, compilation: { name: address === team ? 'GnosisSafeProxy' : 'GnosisSafeL2' } })
+      }
+      return new Response(null, { status: 404 })
+    }
     const boot = `window.__SANDBOX__=${JSON.stringify(cfg)};\n${await Bun.file(`${root}test/sandbox-wallet.js`).text()}`
     const html = (await Bun.file(`${root}dist/safe-sync.html`).text()).replace('<head>', () => `<head><script>${boot}</script>${hide}`)
     return new Response(html, { headers: { 'content-type': 'text/html' } })
@@ -109,6 +125,13 @@ async function hover(sel: string, text: string) {
 
 try {
   await cdp('Page.enable'); await cdp('Runtime.enable')
+  await cdp('Page.addScriptToEvaluateOnNewDocument', { source: `
+    const originalFetch = window.fetch.bind(window)
+    window.fetch = (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input, location.href)
+      return originalFetch(url.origin === 'https://sourcify.dev' ? url.pathname + url.search : input, init)
+    }
+  ` })
   await cdp('Emulation.setDeviceMetricsOverride', { width: 800, height: 1000, deviceScaleFactor: 2, mobile: false })
 
   // 1. The Safe, found on every chain; amber where its owners differ.
@@ -126,6 +149,7 @@ try {
   // 3. What each Safe needs to get there.
   await click('Review')
   await until(`/ready to sign/.test(document.querySelector('main').innerText) && !document.querySelector('main .spin')`, 'the review')
+  await until(`document.querySelector('.change .verified') && !document.querySelector('.undecoded, .verify, .busy')`, 'the local ABI responses')
   await shot('3-review', 'main > .card', '.change')
 
   // 4. The signing link, three signatures in, as an owner who hasn't signed yet.

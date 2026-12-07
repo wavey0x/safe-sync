@@ -3,7 +3,7 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { createWalletClient, encodeFunctionData, http, parseAbi, publicActions, type Address, type Hex } from 'viem'
 import {
-  config, delegateTypedData, execData, executedAt, findSafe, normalizeSig, ownerOps, parseActions, parseTargets, payloadKey, pickNonce, prepareTarget, readSafe, safeTxHash, sigOwner,
+  config, delegateTypedData, execData, executedAt, findSafe, normalizeSig, parseActions, parseTargets, payloadKey, pickNonce, prepareTarget, readSafe, safeTxHash, sigOwner,
   totpNow, walletTypedData, type NonceChoice, type Prepared, type Tx,
 } from '../src/safe'
 import * as svc from '../src/service'
@@ -79,7 +79,7 @@ test.skipIf(!enabled)('prepare sorts the 16 Safes into ready and already applied
   // The proposer sees what each queued transaction does and who signed it: a threshold change, signed by one owner.
   const [first, second] = (await svc.queued(137, sb.team, 0)).sort((x, y) => x.nonce - y.nonce)
   expect([first.nonce, second.nonce, first.signers]).toEqual([0, 1, [OWNERS[3].address]])
-  expect(ownerOps({ safe: sb.team, to: first.to!, value: first.value!, data: first.data!, operation: 0 })).toEqual([{ kind: 'threshold', n: 4 }])
+  expect([first.to?.toLowerCase(), first.value, first.data, first.operation]).toEqual([sb.team.toLowerCase(), '0', encodeFunctionData({ abi: parseAbi(['function changeThreshold(uint256)']), functionName: 'changeThreshold', args: [4n] }), 0])
   // The rotation already queued on the original Safe keeps its nonce either way, so its signature counts.
   expect(await after(1, sb.original)).toBe(3)
 }, 60_000)

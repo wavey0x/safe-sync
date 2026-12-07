@@ -1,8 +1,8 @@
 import { expect, test } from 'bun:test'
-import { concat, decodeFunctionData, encodeAbiParameters, encodeFunctionResult, getAddress, hashTypedData, keccak256, toHex, type Address, type Hex } from 'viem'
+import { concat, decodeFunctionData, encodeAbiParameters, encodeFunctionData, encodeFunctionResult, getAddress, hashTypedData, keccak256, toHex, type Address, type Hex } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
 import {
-  applyOps, pickNonce, settingsFrom, batchId, buildCalls, config, ownerOps, decodeBatch, delegateHash, delegateTypedData, describe, encodeBatch, findSafe, isStale, linesFromTx, linesFromTxBuilder,
+  pickNonce, settingsFrom, batchId, buildCalls, config, decodeBatch, delegateHash, delegateTypedData, describe, encodeBatch, findSafe, isStale, linesFromTx, linesFromTxBuilder,
   normalizeSig, packMultiSend, packSigs, parseActions, parseProposersPath, parseTargets, payloadKey, proposersPath, readSafe, SAFE_ABI, safeTxHash, sigOwner, staleness, unpackMultiSend,
   walletTypedData, type Tx,
 } from '../src/safe'
@@ -205,17 +205,18 @@ test('a stored target stays put after partial execution: no duplicates, no doubl
   expect(buildCalls([sync], a, { version: '1.3.0', owners: [c, a, b], threshold: 2, nonce: 1 }, {}).owners).toEqual([d, c, a, b])
 })
 
-test('owner operations are read back and applied in their order: add C, then replace C with D, ends with D', () => {
+test('owner changes are built in their order: add C, then replace C with D, ends with D', () => {
   const [a, b, c, d] = ['0xa', '0xb', '0xc', '0xd'].map(v => getAddress(v.padEnd(42, '1')))
   const actions = parseActions(`add ${c}\nswap ${c} ${d}`).actions
   const built = buildCalls(actions, ORIGINAL, { version: '1.3.0', owners: [a, b], threshold: 2, nonce: 0 }, {})
-  const tx: Tx = { chainId: 1, safe: ORIGINAL, nonce: 0, to: '0x40A2aCCbd92BCA938b02010E17A5b8929b49130D', value: '0', data: packMultiSend(built.calls), operation: 1 }
-  const ops = ownerOps(tx)!
-  expect(ops.map(o => o.kind)).toEqual(['add', 'swap'])
-  const after = applyOps([a, b], 2, ops)
-  expect(after.owners).toEqual([d, a, b].map(x => x.toLowerCase()))
-  expect(after.owners).toEqual(built.owners.map(x => x.toLowerCase())) // what the Safe ends up with
-  expect(ownerOps({ ...tx, data: packMultiSend([...built.calls, { to: a, value: 0n, data: '0x' }]) })).toBeNull()
+  // Exactly these bytes, to the Safe itself: C goes in first, so the swap's prevOwner is the sentinel.
+  const own = (data: Hex) => ({ to: ORIGINAL, value: 0n, data })
+  expect(built.calls).toEqual([
+    own(encodeFunctionData({ abi: SAFE_ABI, functionName: 'addOwnerWithThreshold', args: [c, 2n] })),
+    own(encodeFunctionData({ abi: SAFE_ABI, functionName: 'swapOwner', args: ['0x0000000000000000000000000000000000000001', c, d] })),
+  ])
+  expect([built.owners, built.threshold]).toEqual([[d, a, b], 2]) // what the Safe ends up with
+  expect(unpackMultiSend(packMultiSend(built.calls))).toEqual(built.calls.map(x => ({ ...x, operation: 0 })))
 })
 
 test('the nonce never replaces a queued transaction unless chosen, and then only the one chosen; the same transaction keeps its nonce', () => {

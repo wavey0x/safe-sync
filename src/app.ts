@@ -6,10 +6,10 @@ import { formatEther, getAddress, isAddress, toHex, type AbiParameter, type Addr
 import { CHAINS } from './chains'
 import { LOGO } from './logos'
 import {
-  applyOps, batchId, chainName, chainOf, client, config, decodeBatch, delegateHash, delegateTypedData, describe, domainHash, encodeBatch, execData,
+  batchId, chainName, chainOf, client, config, decodeBatch, delegateHash, delegateTypedData, describe, domainHash, encodeBatch, execData,
   executedAt, executionOutcome, type Executed, findSafe, isStale, linesFromTx, linesFromTxBuilder, messageHash, msg, normalizeSig, onchainHash, parseActions, parseProposersPath, pickNonce, prepareTarget,
-  type ProposerChanges, proposersPath, readSafe, resolveNames, ownerOps, revertData, revertReason, SAFE_ABI, safeTxHash, settingsFrom, short, sigOwner, SIGNINGS, signingOf, totpNow, walletTypedData, ZERO,
-  type Action, type Batch, type Found, type NonceChoice, type OwnerOp, type Prepared, type Queued, type Signing, type Step, type Target, type Tx,
+  type ProposerChanges, proposersPath, readSafe, resolveNames, revertData, revertReason, SAFE_ABI, safeTxHash, settingsFrom, short, sigOwner, SIGNINGS, signingOf, totpNow, walletTypedData, ZERO,
+  type Action, type Batch, type Found, type NonceChoice, type Prepared, type Queued, type Signing, type Step, type Target, type Tx,
 } from './safe'
 import * as svc from './service'
 import {
@@ -570,9 +570,9 @@ async function buildLink(): Promise<boolean> {
   if (S.link) return true
   const my = run, ready = S.prepared.filter(p => prepKind(p) === 'ready')
   const labels = Object.fromEntries(Object.entries(S.names).map(([n, a]) => [a.toLowerCase(), n]))
-  const title = titleFor(ready.map(p => ({ tx: p.tx!, owners: p.state?.owners, threshold: p.state?.threshold })))
+  const txs = ready.map(p => p.tx!), title = titleFor(txs)
   const signing = S.d.signing === 'service' ? {} : { signing: S.d.signing } // in the link's header, which decides
-  const link = `${location.href.split('#')[0]}#${await encodeBatch({ title, created: Date.now(), txs: ready.map(p => p.tx!), labels, src: S.d, ...signing })}`
+  const link = `${location.href.split('#')[0]}#${await encodeBatch({ title, created: Date.now(), txs, labels, src: S.d, ...signing })}`
   if (my !== run) return false
   S.link = link
   return true
@@ -1503,7 +1503,7 @@ const reviewMode = (): Signing => (S.mode === 'batch' && S.batch ? signingOf(S.b
 const lookKey = (chainId: number, a: string) => `${chainId}:${a.toLowerCase()}`
 /** Sourcify may be asked about this contract: for a Safe service batch always; otherwise once someone chose to load it. */
 const mayLookUp = (chainId: number, a: string) => reviewMode() === 'service' || S.lookups.has(lookKey(chainId, a))
-/** A transaction's steps, its calls to other contracts decoded as far as their verified ABIs are known here now. */
+/** Decode each call with the verified ABI available for its target on this chain. */
 const stepsOf = (tx: Omit<Tx, 'nonce'>) => describe(tx, (to, data) => verified.explain(tx.chainId, to, data))
 type Open = { chainId: number; to: Address; data: Hex; look: verified.Look }
 /** Load verified details (or Try again): these contracts may be looked up from now on, and are, freshly. */
@@ -1579,10 +1579,6 @@ function argView(p: AbiParameter, v: unknown, c: ArgCtx): unknown {
   if (p.type.startsWith('bytes') && s.length > 66 && !c.full) return html`<span class="mono" data-tip=${s}>${short(s, 22)}</span> <span class="muted">${(s.length - 2) / 2} bytes</span>${copyButton(s, 'Copy bytes')}`
   return html`<span class="mono wrap">${s}</span>`
 }
-/** Exact values for grouping: the Safe's own address as "self", so the same call on many Safes groups. */
-const valuesKey = (args: Step['args'], safe: string) =>
-  JSON.stringify(args.map(a => a.value), (_, v) => (typeof v === 'bigint' ? `${v}n` : typeof v === 'string' && eq(v, safe) ? 'self' : v))
-
 /** Every decoded field, for the technical view: exact values, where an ABI came from, and the bytes of anything not decoded. */
 function steps(list: Step[], tx: Tx, labels: Record<string, string>) {
   const c: ArgCtx = { safe: tx.safe, labels, full: true }
@@ -1604,38 +1600,16 @@ const actionsView = (tx: Tx, labels: Record<string, string>) => html`<div class=
   ${tx.operation === 1 ? html`<div class="muted small">The Safe delegates to ${argView({ type: 'address' }, tx.to, { safe: tx.safe, labels, full: true })}</div>` : nothing}
 </div>`
 
-const OWNER_FNS = ['swapOwner', 'addOwnerWithThreshold', 'removeOwner', 'changeThreshold']
-
-function swapSigner(address: string, labels: Record<string, string>, side: 'out' | 'in') {
-  const name = labels[address.toLowerCase()]
-  return html`<span class=${`swap-signer ${side}`} role="group" aria-label=${side === 'out' ? 'Outgoing signer' : 'Incoming signer'}>
-    ${name ? html`<span class="name" dir="auto">${name}</span>` : nothing}${addr(address, {})}
-  </span>`
-}
-
-/**
- * One line per call in the calldata: a verb and what it acts on. Owner calls skip encoding details such as prevOwner
- * and show the threshold only where they change it; `cur` carries the Safe's threshold through its steps.
- */
-function intent(s: Step, labels: Record<string, string>, cur: { t?: number; safe: string }): { key: string; verb: unknown; view: unknown } {
-  const a = Object.fromEntries(s.args.map(x => [x.name, String(x.value)]))
-  const who = (x: string, cls: string) => html`<span class=${cls}>${addr(x, labels)}</span>`
-  const threshold = (n: number) => { const was = cur.t; cur.t = n; return was === n ? '' : was === undefined ? `threshold ${n}` : `threshold ${was} → ${n}` }
-  const note = (t: string) => (t ? html`<span class="muted aside">${t}</span>` : nothing)
-  if (s.target === 'self' && s.op === 0) {
-    if (s.fn === 'swapOwner') return { key: `swap ${a.oldOwner} ${a.newOwner}`, verb: 'Swap',
-      view: html`${swapSigner(a.oldOwner, labels, 'out')}<span class="muted" aria-hidden="true">→</span>${swapSigner(a.newOwner, labels, 'in')}` }
-    if (s.fn === 'addOwnerWithThreshold') { const t = threshold(Number(a._threshold)); return { key: `add ${a.owner} ${t}`, verb: 'Add', view: html`${who(a.owner, 'in')}${note(t)}` } }
-    if (s.fn === 'removeOwner') { const t = threshold(Number(a._threshold)); return { key: `remove ${a.owner} ${t}`, verb: 'Remove', view: html`${who(a.owner, 'out')}${note(t)}` } }
-    if (s.fn === 'changeThreshold') { const t = threshold(Number(a._threshold)) || `threshold ${a._threshold}`; return { key: `set ${t}`, verb: 'Set', view: t } }
-  }
+/** One summary row for a call. Every ABI-decoded function displays the arguments its calldata contains. */
+function callSummary(s: Step, labels: Record<string, string>, safe: Address) {
   const target = s.target === 'self' ? html`this Safe` : addr(s.target, labels)
   const from = s.from && [s.from.called.address, s.from.called.match, s.from.impl?.address, s.from.impl?.match]
-  const key = JSON.stringify([s.target, s.fn, valuesKey(s.args, cur.safe), String(s.value), s.op, s.raw, from])
+  // Group only identical bytes and matching ABI fields.
+  const key = JSON.stringify([s.target, s.op, String(s.value), s.data, s.fn, s.args.map(a => a.param), from])
   const value = s.value ? html` with ${s.value.toString()} wei` : nothing
   if (s.raw) return { key, verb: html`<b class="bad" data-tip=${s.look ? `${s.look.why}. ${SELECTOR_TIP}` : SELECTOR_TIP}>${s.op === 1 ? 'Unknown delegatecall' : 'Unknown call'}</b>`,
     view: html`<span class="muted">selector</span> <span class="mono">${s.raw.slice(0, 10)}</span> on ${target}${value}, <span class="muted">${(s.raw.length - 2) / 2} bytes</span>${copyButton(s.raw, 'Copy bytes')}` }
-  const c: ArgCtx = { safe: cur.safe, labels }
+  const c: ArgCtx = { safe, labels }
   return {
     key,
     verb: s.op === 1 ? html`<b class="bad">Delegatecall</b>` : 'Call',
@@ -1643,37 +1617,24 @@ function intent(s: Step, labels: Record<string, string>, cur: { t?: number; safe
   }
 }
 
-/** "swap 2 owners, threshold 5 → 4": what one Safe's transaction does. */
-function changeText(ops: OwnerOp[], before?: number) {
-  const n = (k: OwnerOp['kind']) => ops.filter(op => op.kind === k).length
-  const parts = [n('swap') && `swap ${plural(n('swap'), 'owner')}`, n('add') && `add ${plural(n('add'), 'owner')}`, n('remove') && `remove ${plural(n('remove'), 'owner')}`].filter(Boolean) as string[]
-  const after = before === undefined ? undefined : applyOps([], before, ops).threshold
-  if (after !== undefined && after !== before) parts.push(`threshold ${before} → ${after}`)
-  return parts.join(', ')
-}
 const mostCommon = (xs: string[]) => [...xs.reduce((m, x) => m.set(x, (m.get(x) ?? 0) + 1), new Map<string, number>())].sort((a, b) => b[1] - a[1])[0]?.[0]
 
-// done: already executed, so the owners read are already the result. failed: its state couldn't be read.
-type Item = { tx: Tx; owners?: Address[]; threshold?: number; done?: boolean; failed?: boolean }
-const changesOwners = (tx: Tx) => describe(tx).some(s => s.target === 'self' && OWNER_FNS.includes(s.fn))
+/** The on-chain target of a step, including calls a Safe makes to itself. */
+const targetOf = (s: Step, tx: Tx): Address => s.target === 'self' ? tx.safe : s.target
 
-/**
- * What the calldata does, one line per call, grouped by the Safes whose calls match; each row below opens to its exact
- * steps. Show the encoded actions immediately. Current ownership adds before-and-after detail when each Safe answers.
- */
-function reviewView(items: Item[], labels: Record<string, string>) {
-  const readingOwners = items.some(i => changesOwners(i.tx) && !i.failed && (!i.owners || i.threshold === undefined))
-  const described = items.map(i => ({ i, list: stepsOf(i.tx) }))
-  // Each call to another contract not decoded yet is looked up where it may be: this browser's cache always, Sourcify for
+/** Review the ordered calls together when their decoded fields match. Each transaction also has its exact details. */
+function reviewView(txs: Tx[], labels: Record<string, string>) {
+  const described = txs.map(tx => ({ tx, list: stepsOf(tx) }))
+  // Each call not decoded yet is looked up where it may be: this browser's cache always, Sourcify for
   // a Safe service batch, or once someone chose Load verified details. A render asks as often as it likes; nothing starts twice.
-  const open: Open[] = described.flatMap(({ i, list }) => list.flatMap(s => (s.look && s.look.state !== 'final' ? [{ chainId: i.tx.chainId, to: s.target as Address, data: s.data, look: s.look }] : [])))
+  const open: Open[] = described.flatMap(({ tx, list }) => list.flatMap(s => (s.look && s.look.state !== 'final' ? [{ chainId: tx.chainId, to: targetOf(s, tx), data: s.data, look: s.look }] : [])))
   for (const o of open) verified.want(o.chainId, o.to, o.data, mayLookUp(o.chainId, o.to))
-  const groups = new Map<string, { items: Item[]; lines: { verb: unknown; view: unknown }[] }>()
-  for (const { i, list } of described) {
-    // An executed Safe's threshold is already the result, so its calls show the threshold they set.
-    const cur = { t: i.done ? undefined : i.threshold, safe: i.tx.safe }, lines = list.map(s => intent(s, labels, cur)), key = lines.map(l => l.key).join('\n')
-    const g = groups.get(key) ?? { items: [], lines }
-    g.items.push(i); groups.set(key, g)
+  const groups = new Map<string, { txs: Tx[]; lines: ReturnType<typeof callSummary>[] }>()
+  for (const { tx, list } of described) {
+    const lines = list.map(s => callSummary(s, labels, tx.safe)), key = JSON.stringify(lines.map(l => l.key))
+    const group = groups.get(key)
+    if (group) group.txs.push(tx)
+    else groups.set(key, { txs: [tx], lines })
   }
   const idle = open.filter(o => o.look.state === 'idle' && !mayLookUp(o.chainId, o.to)), failed = open.filter(o => o.look.state === 'error')
   const looking = open.some(o => o.look.state === 'loading' || (o.look.state === 'idle' && mayLookUp(o.chainId, o.to)))
@@ -1686,57 +1647,22 @@ function reviewView(items: Item[], labels: Record<string, string>) {
     ${failed.length ? html`<div class="row verify"><span class="grow small warn">Sourcify couldn't be asked about ${plural(count(failed), 'contract')}: ${failed[0].look.why}.</span>
       <button class="ghost" @click=${() => loadVerified(failed)}>Try again</button></div>` : nothing}`
   // Calls not decoded are flagged above everything: only their selector, target and bytes say what they do.
-  const underway = (s: Step, chainId: number) => s.look?.state === 'loading' || (s.look?.state === 'idle' && mayLookUp(chainId, s.target))
-  const undecoded = described.filter(({ i, list }) => list.some(s => s.raw && !underway(s, i.tx.chainId))).map(d => d.i)
-  const flag = undecoded.length ? html`<div class="small bad undecoded">${undecoded.length === items.length ? (items.length === 1 ? 'This Safe has' : 'Every Safe has') : `${plural(undecoded.length, 'Safe')} ${undecoded.length === 1 ? 'has' : 'have'}`} a call that isn't decoded: before signing, check its selector, target and bytes.</div>` : nothing
-  return [flag, lookups, readingOwners ? busyLine('Reading current owners and thresholds…') : nothing, ...[...groups.values()].map(g => {
-    const kept = unchanged(g.items)
-    return html`<div class="change">
-      ${groups.size > 1 ? html`<div class="muted small">On ${plural(g.items.length, 'Safe')}: ${g.items.map(i => chainChip(i.tx.chainId))}</div>` : nothing}
-      <div class="acts">${g.lines.map((l, i) => l.verb === 'Swap' ? html`
-        ${g.lines[i - 1]?.verb !== 'Swap' ? html`<div class="swap-pair swap-head" aria-hidden="true"><span>Outgoing</span><span>Incoming</span></div>` : nothing}
-        <div class="swap-pair">${l.view}</div>` : html`<span class="verb">${l.verb}</span><span>${l.view}</span>`)}</div>
-      ${kept.length ? html`<details><summary>${plural(kept.length, 'unchanged owner')}</summary><div class="kept">${kept.map(o => html`<span>${addr(getAddress(o), labels)}</span>`)}</div></details>` : nothing}
-    </div>`
-  })]
+  const underway = (s: Step, tx: Tx) => s.look?.state === 'loading' || (s.look?.state === 'idle' && mayLookUp(tx.chainId, targetOf(s, tx)))
+  const undecoded = described.filter(({ tx, list }) => list.some(s => s.raw && !underway(s, tx))).length
+  const flag = undecoded ? html`<div class="small bad undecoded">${undecoded === txs.length ? (txs.length === 1 ? 'This Safe has' : 'Every Safe has') : `${plural(undecoded, 'Safe')} ${undecoded === 1 ? 'has' : 'have'}`} a call that isn't decoded: before signing, check its selector, target and bytes.</div>` : nothing
+  return [flag, lookups, ...[...groups.values()].map(g => html`<div class="change">
+    ${groups.size > 1 ? html`<div class="muted small">On ${plural(g.txs.length, 'Safe')}: ${g.txs.map(tx => chainChip(tx.chainId))}</div>` : nothing}
+    <div class="acts">${g.lines.map(l => html`<span class="verb">${l.verb}</span><span>${l.view}</span>`)}</div>
+  </div>`)]
 }
 
-/** The owners an owner change leaves in place, when every Safe in the group starts from the same list. */
-function unchanged(items: Item[]): string[] {
-  const ops = items.map(i => ownerOps(i.tx)), key = (o: string[]) => o.map(x => x.toLowerCase()).sort().join()
-  if (ops.some(o => !o) || items.some(i => i.done || !i.owners || i.threshold === undefined) || new Set(items.map(i => key(i.owners!))).size !== 1) return []
-  const before = items[0].owners!.map(o => o.toLowerCase())
-  return applyOps(before, items[0].threshold!, ops[0]!).owners.filter(o => before.includes(o))
-}
-
-/** Only flag exceptional changes beyond simple swaps, which are already listed by Safe in the review. */
-function exceptions(items: Item[]) {
-  const ops = items.map(i => ownerOps(i.tx))
-  const texts = ops.map((o, i) => o ? changeText(o, items[i].threshold) : '')
-  const common = mostCommon(texts)
-  return (i: number) => (texts[i] !== common && ops[i]?.some(op => op.kind !== 'swap') ? texts[i] : '')
-}
-
-// ---------------------------------------------------------------- compose view
-
-/** "Swap 2 owners on 15 Safes": the batch's title, from what every Safe's transaction does. */
-function titleFor(items: Item[]): string {
-  const changes = items.map(i => ownerOps(i.tx))
-  if (changes.every(Boolean)) {
-    const texts = new Set(changes.map((o, i) => changeText(o!, items[i].threshold)))
-    const t = texts.size === 1 ? [...texts][0] || 'update owners' : 'update owners'
-    return `${t[0].toUpperCase()}${t.slice(1)} on ${plural(items.length, 'Safe')}`
-  }
-  const txs = items.map(i => i.tx)
-  const steps = describe(txs[0]), count = (fn: string) => steps.filter(st => st.target === 'self' && st.fn === fn).length
-  const parts = [
-    count('swapOwner') && `swap ${plural(count('swapOwner'), 'owner')}`, count('addOwnerWithThreshold') && `add ${plural(count('addOwnerWithThreshold'), 'owner')}`,
-    count('removeOwner') && `remove ${plural(count('removeOwner'), 'owner')}`, count('changeThreshold') && 'change the threshold',
-  ].filter(Boolean) as string[]
-  const calls = steps.filter(st => !(st.target === 'self' && OWNER_FNS.includes(st.fn)))
-  if (calls.length) parts.push(calls.length === 1 && !calls[0].raw ? `call ${calls[0].fn}` : plural(calls.length, 'call'))
-  const t = parts.join(', ') || 'change'
-  return `${t[0].toUpperCase()}${t.slice(1)} on ${plural(txs.length, 'Safe')}`
+/** Use a shared function name or call count only when it describes every transaction in the batch. */
+function titleFor(txs: Tx[]): string {
+  const actions = new Set(txs.map(tx => {
+    const calls = stepsOf(tx)
+    return calls.length === 1 && !calls[0].raw ? `Call ${calls[0].fn}` : plural(calls.length, 'call')
+  }))
+  return actions.size === 1 ? `${[...actions][0]} on ${plural(txs.length, 'Safe')}` : `Transactions on ${plural(txs.length, 'Safe')}`
 }
 
 function safesBody() {
@@ -1971,12 +1897,12 @@ function changeStage() {
 
 /** A queued transaction as the Safe would run it. */
 const queuedTx = (p: Prep, q: Queued) => ({ chainId: p.chainId, safe: p.safe, to: q.to ?? p.safe, value: q.value ?? '0', data: q.data ?? '0x', operation: (q.operation === 1 ? 1 : 0) as 0 | 1 })
-/** "swap 3 owners", "transfer", "3 calls": what a queued transaction does, in the review's own words. */
+/** A queued transaction uses the same function name or call count as the review. */
 function queuedText(p: Prep, q: Queued): string {
   if (!q.to) return 'a transaction'
-  const tx = queuedTx(p, q), ops = ownerOps(tx), calls = stepsOf(tx)
+  const tx = queuedTx(p, q), calls = stepsOf(tx)
   if (eq(tx.to, p.safe) && tx.data === '0x' && !BigInt(tx.value)) return 'rejection' // what Safe{Wallet} queues to cancel a nonce
-  return ops ? changeText(ops, p.state?.threshold) || 'no change' : calls.length === 1 ? calls[0].fn : plural(calls.length, 'call')
+  return calls.length === 1 ? calls[0].fn : plural(calls.length, 'call')
 }
 /** How many of the Safe's owners have signed a queued transaction: at the threshold, anyone can execute it. */
 const signedBy = (p: Prep, q: Queued) => (q.signers ?? []).filter(s => p.state!.owners.some(o => eq(o, s))).length
@@ -2033,8 +1959,7 @@ function reviewStage() {
   const by = (k: string) => S.prepared.filter(p => prepKind(p) === k)
   const ready = by('ready'), synced = by('synced'), attention = by('attention'), loading = by('loading')
   const labels = Object.fromEntries(Object.entries(S.names).map(([n, a]) => [a.toLowerCase(), n]))
-  const items: Item[] = ready.map(p => ({ tx: p.tx!, owners: p.state?.owners, threshold: p.state?.threshold }))
-  const except = exceptions(items), flagged = S.prepared.filter(queuedAhead), viaService = S.d.signing === 'service'
+  const flagged = S.prepared.filter(queuedAhead), viaService = S.d.signing === 'service'
   return html`<section class="card">
     ${!S.prepared.length ? html`<div class="muted">${S.preparing || S.looking.size ? 'Checking every Safe…' : ''}</div>` : html`
     <div class="summary">
@@ -2043,12 +1968,11 @@ function reviewStage() {
       ${attention.length ? html`<span class="bad">${attention.length} need${attention.length === 1 ? 's' : ''} attention</span>` : nothing}
       ${loading.length ? html`<span class="muted">${loading.length} checking…</span>` : nothing}
     </div>
-    ${ready.length ? reviewView(items, labels) : nothing}
+    ${ready.length ? reviewView(ready.map(p => p.tx!), labels) : nothing}
     ${!viaService && ready.length ? html`<div class="small warn">Each Safe's on-chain nonce is used. Without the Safe service, nothing queued there or elsewhere is checked: a transaction already at the same nonce competes with this one, so agree on nonces with the other owners.</div>` : nothing}
     ${flagged.length > 1 ? queueBar(flagged) : nothing}
     <div class="scroll"><table class="list"><tbody>${S.prepared.map((p, i) => {
       const k = prepKind(p), notes = p.notes
-      const only = p.tx ? except(ready.indexOf(p)) : ''
       const key = keyOf(p), open = !!p.tx && S.open.has(key)
       const toggle = () => { if (!p.tx) return; open ? S.open.delete(key) : S.open.add(key); update() }
       return html`<tr class=${p.tx ? 'click' : ''} @click=${toggle}>
@@ -2060,7 +1984,6 @@ function reviewStage() {
           ${!viaService && p.tx && !p.error ? html`<span class="muted mono" data-tip="The Safe's nonce on-chain now">nonce ${p.tx.nonce}</span>` : nothing}
           ${p.error ? html`<span class="bad">${p.error}</span> <button class="ghost retry" aria-label="Try again" @click=${(e: Event) => { e.stopPropagation(); retryPrepare(i) }}>↻</button>` : nothing}
           ${p.same ? html`<span class="muted">already queued; its signatures count</span>` : nothing}
-          ${only ? html`<span>${only}</span>` : nothing}
           ${p.sim && !p.sim.ok && !p.sim.definite ? html`<span class="warn">${p.sim.error}</span>` : nothing}
           ${notes.length ? html`<span class=${notes.some(x => x.startsWith('⚠')) ? 'warn' : 'muted'}>${notes.join('; ')}</span>` : nothing}
         </td>
@@ -2265,8 +2188,6 @@ function progressView() {
 function batchView() {
   if (S.loadError) return html`<section class="card"><div class="errors">${S.loadError}</div><button @click=${() => { location.hash = ''; S.mode = 'compose'; update() }}>New batch</button></section>`
   const b = S.batch!, mode = signingOf(b), app = mode === 'service'
-  const items: Item[] = S.rows.map(r => ({ tx: r.tx, owners: r.owners, threshold: r.threshold, done: r.chainNonce !== undefined && r.chainNonce > r.tx.nonce, failed: r.chainNonce === undefined && !!r.error }))
-  const except = exceptions(items)
   return html`
   <section class="card">
     <div class="row">
@@ -2276,7 +2197,7 @@ function batchView() {
     </div>
     ${app ? nothing : html`<details class="signing-note"><summary>${shareIcon(mode === 'link' ? 'link' : 'chain')}${SIGNING_TEXT[mode].label}${mode === 'onchain' ? ' · gas required' : ''}${shareIcon('info')}</summary>
       <p>${SIGNING_TEXT[mode].signer}</p></details>`}
-    ${reviewView(items, b.labels)}
+    ${reviewView(b.txs, b.labels)}
   </section>
 
   <section class="card sticky">${progressView()}</section>
@@ -2300,7 +2221,6 @@ function batchView() {
           ${conflict ? html`<span class="small warn aside" role="img" aria-label=${conflictText} data-tip=${conflictText}>⚠</span>` : nothing}
           ${S.account && r.unconfirmed?.[S.account.toLowerCase()] ? html`<div class="small"><span class="warn">Your approval isn't confirmed: ${r.unconfirmed[S.account.toLowerCase()]}.</span>
             Refresh looks again. <button class="ghost" data-tip="Only if your wallet shows the approval was dropped or replaced: approving again costs gas again" @click=${(e: Event) => { e.stopPropagation(); letGo(r) }}>It was dropped: approve again</button></div>` : nothing}
-          ${except(S.rows.indexOf(r)) ? html`<div class="small">${except(S.rows.indexOf(r))}</div>` : nothing}
         </td>
         <td class="row-actions">
           <button class="ghost refresh" aria-label=${`Read ${chainName(r.tx.chainId)} again`} data-tip="Read this Safe again" ?disabled=${reading || S.signing || S.executing || S.waiting}

@@ -713,29 +713,29 @@ export const batchId = (b: Batch) => batchKey(b).slice(2, 10).replace(/(.{4})/, 
 /** One argument of a decoded call: its ABI parameter (name, type, tuple components) and its exact value as decoded. */
 export type Arg = { name: string; param: AbiParameter; value: unknown }
 /**
- * One call, decoded from its exact bytes. The Safe's own functions on itself are decoded here; any other contract's are
- * decoded only by `explain` (its verified ABI), and `from` says where that ABI came from. `raw`: not decoded, so only
- * its selector, target and bytes say what it is; for a call to another contract, `look` says why.
+ * One call, decoded from its exact bytes only by `explain` (the called contract's verified ABI), and `from` says where
+ * that ABI came from. A call to the Safe itself is no exception: owner changes included, it is decoded, or not, exactly
+ * as the same bytes to any other contract would be. `target` is 'self' for a call to the Safe (its address is the
+ * transaction's `safe`, which is what `explain` is asked about); that label is all that differs. `raw`: not decoded, so
+ * only its selector, target and bytes say what it is, and `look` says why.
  */
 export type Step = { target: Address | 'self'; op: number; value: bigint; data: Hex; fn: string; args: Arg[]; raw?: Hex; from?: Origin; look?: Look }
-/** What an external contract's call does, as far as is known here now (see verified.ts): pure, it looks nothing up. */
+/** What a contract's call does, as far as is known here now (see verified.ts): pure, it looks nothing up. */
 export type Explainer = (to: Address, data: Hex) => Explained
 
 const argsOf = (fn: AbiFunction, values: readonly unknown[]): Arg[] => fn.inputs.map((param, i) => ({ name: param.name || `arg${i}`, param, value: values[i] }))
+const NOT_LOOKED_UP: Look = { state: 'idle', why: 'Not looked up on Sourcify yet' }
 
-/** Human-readable steps for one transaction (MultiSend is unpacked). Without `explain`, no other contract's call is decoded. */
+/**
+ * Human-readable steps for one transaction (a known MultiSend is unpacked, exactly or not at all). Every call with
+ * calldata, the Safe's own included, is decoded only through `explain`; without it none is.
+ */
 export function describe(tx: Pick<Tx, 'to' | 'value' | 'data' | 'operation' | 'safe'>, explain?: Explainer): Step[] {
   const step = (to: Address, value: bigint, data: Hex, op: number): Step => {
-    const target: Address | 'self' = same(to, tx.safe) ? 'self' : to, at = { target, op, value, data }
+    const at = { target: same(to, tx.safe) ? 'self' as const : to, op, value, data }
     if (data === '0x') return { ...at, fn: value ? 'send native' : '(empty call)', args: [] }
-    const raw = (look?: Look): Step => ({ ...at, fn: `unknown ${data.slice(0, 10)}`, args: [], raw: data, ...(look ? { look } : {}) })
-    // The Safe's own functions, which Safe Sync builds: decoded here, and never looked up anywhere.
-    if (target === 'self') {
-      try { const d = decodeExact(SAFE_ABI, data); return { ...at, fn: d.functionName, args: argsOf(SAFE_ABI.find(f => f.type === 'function' && f.name === d.functionName) as AbiFunction, d.args ?? []) } }
-      catch { return raw() }
-    }
-    const e = explain?.(to, data) ?? { state: 'idle', why: 'Not looked up on Sourcify yet' }
-    return 'fn' in e ? { ...at, fn: e.fn.name, args: argsOf(e.fn, e.args), from: e.from } : raw(e)
+    const e = explain?.(to, data) ?? NOT_LOOKED_UP
+    return 'fn' in e ? { ...at, fn: e.fn.name, args: argsOf(e.fn, e.args), from: e.from } : { ...at, fn: `unknown ${data.slice(0, 10)}`, args: [], raw: data, look: e }
   }
   if (tx.operation === 1 && MULTISEND_SET.has(tx.to.toLowerCase())) {
     try { return unpackMultiSend(tx.data).map(c => step(c.to, c.value, c.data, c.operation)) } catch {
@@ -744,39 +744,6 @@ export function describe(tx: Pick<Tx, 'to' | 'value' | 'data' | 'operation' | 's
     }
   }
   return [step(tx.to, BigInt(tx.value), tx.data, tx.operation)]
-}
-
-export type OwnerOp =
-  | { kind: 'swap'; old: string; new: string }
-  | { kind: 'add'; owner: string; threshold: number }
-  | { kind: 'remove'; owner: string; threshold: number }
-  | { kind: 'threshold'; n: number }
-
-/** The owner operations a transaction makes on its own Safe, in order, read from the calldata; null if it does anything else. */
-export function ownerOps(tx: Pick<Tx, 'to' | 'value' | 'data' | 'operation' | 'safe'>): OwnerOp[] | null {
-  const ops: OwnerOp[] = []
-  for (const st of describe(tx)) {
-    if (st.target !== 'self' || st.op !== 0) return null
-    const a = Object.fromEntries(st.args.map(x => [x.name, String(x.value)]))
-    if (st.fn === 'swapOwner') ops.push({ kind: 'swap', old: a.oldOwner, new: a.newOwner })
-    else if (st.fn === 'addOwnerWithThreshold') ops.push({ kind: 'add', owner: a.owner, threshold: Number(a._threshold) })
-    else if (st.fn === 'removeOwner') ops.push({ kind: 'remove', owner: a.owner, threshold: Number(a._threshold) })
-    else if (st.fn === 'changeThreshold') ops.push({ kind: 'threshold', n: Number(a._threshold) })
-    else return null
-  }
-  return ops
-}
-
-/** Owners (lowercase, in Safe order) and threshold after the operations, applied in order exactly as the Safe applies them. */
-export function applyOps(owners: string[], threshold: number, ops: OwnerOp[]) {
-  let o = owners.map(x => x.toLowerCase()), t = threshold
-  for (const op of ops) {
-    if (op.kind === 'swap') o = o.map(x => (x === op.old.toLowerCase() ? op.new.toLowerCase() : x))
-    else if (op.kind === 'add') o = [op.owner.toLowerCase(), ...o], t = op.threshold
-    else if (op.kind === 'remove') o = o.filter(x => x !== op.owner.toLowerCase()), t = op.threshold
-    else t = op.n
-  }
-  return { owners: o, threshold: t }
 }
 
 /** A transaction queued for a Safe: where, and (when the service was asked) what it does and which owners signed it. */
