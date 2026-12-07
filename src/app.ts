@@ -2,16 +2,20 @@
 // All state lives in the link, the Safe Transaction Service, the chain, and localStorage.
 import { html, nothing, render, type TemplateResult } from 'lit-html'
 import { live } from 'lit-html/directives/live.js'
-import { formatEther, getAddress, isAddress, toHex, type Address, type Hex } from 'viem'
+import { formatEther, getAddress, isAddress, toHex, type AbiParameter, type Address, type Hex } from 'viem'
 import { CHAINS } from './chains'
 import { LOGO } from './logos'
 import {
   applyOps, batchId, chainName, chainOf, client, config, decodeBatch, delegateHash, delegateTypedData, describe, domainHash, encodeBatch, execData,
-  executedAt, findSafe, isStale, linesFromTx, linesFromTxBuilder, messageHash, msg, normalizeSig, onchainHash, parseActions, parseProposersPath, pickNonce, prepareTarget,
-  type ProposerChanges, proposersPath, readSafe, resolveNames, ownerOps, revertData, revertReason, SAFE_ABI, safeTxHash, settingsFrom, short, sigOwner, totpNow, walletTypedData, ZERO,
-  type Action, type Batch, type Found, type NonceChoice, type OwnerOp, type Prepared, type Queued, type Step, type Target, type Tx,
+  executedAt, executionOutcome, type Executed, findSafe, isStale, linesFromTx, linesFromTxBuilder, messageHash, msg, normalizeSig, onchainHash, parseActions, parseProposersPath, pickNonce, prepareTarget,
+  type ProposerChanges, proposersPath, readSafe, resolveNames, ownerOps, revertData, revertReason, SAFE_ABI, safeTxHash, settingsFrom, short, sigOwner, SIGNINGS, signingOf, totpNow, walletTypedData, ZERO,
+  type Action, type Batch, type Found, type NonceChoice, type OwnerOp, type Prepared, type Queued, type Signing, type Step, type Target, type Tx,
 } from './safe'
 import * as svc from './service'
+import {
+  approvals, approveData, approvedSig, BUNDLE, encodeSigs, fileText, findSigned, keepOwners, MAX_FILE, MAX_SIGS, mergeSigs, readFile, signaturesFor, type Held, type Merge, type SignedItem,
+} from './sharing'
+import * as verified from './verified'
 
 // ---------------------------------------------------------------- state
 
@@ -19,13 +23,22 @@ type Sig = { owner: Address; sig: Hex; posted: boolean; uploading?: boolean }
 type Kind = 'loading' | 'collecting' | 'ready' | 'waiting' | 'executed' | 'blocked' | 'unknown'
 type Row = {
   tx: Tx; hash: Hex; sigs: Record<string, Sig>
+  // How this row's approvals are collected, from the batch's link. 'onchain': sigs only ever holds what approvedHashes says.
+  mode: Signing
+  linkSigner?: string // reserve room for the signature currently being requested, even if a peer link arrives meanwhile
   owners?: Address[]; threshold?: number; chainNonce?: number
-  svc: 'loading' | 'ok' | 'none' | 'error'; proposed: boolean; svcExecuted?: boolean; readAt: number
+  last?: { owners: Address[]; threshold: number } // the last read that succeeded: shown after a failed one, never counted
+  reads?: number // reads started: an older one that answers late doesn't overwrite a newer one
+  svc: 'loading' | 'ok' | 'none' | 'error' | 'off'; proposed: boolean; svcExecuted?: boolean; readAt: number // off: a link or on-chain batch
+  approving?: Record<string, Hex> // on-chain approvals sent from this browser and not yet confirmed: owner (lowercase) → transaction
+  unconfirmed?: Record<string, string> // of those, the ones the chain couldn't confirm yet (owner → why): still held, never sent twice
+  unsaved?: boolean // this browser couldn't store its signatures: they're only in this page, and in any signed link copied from it
+  approvedAt?: bigint; approveCost?: bigint // the block an approval confirmed in, so it's read at or after it; the gas it costs
   trusted?: boolean // false: proposed unsigned, so out of Safe{Wallet}'s queue until an owner signs
   proposer?: Address; proposing?: boolean // proposer: the delegate that proposed it, if one did
   others: { safeTxHash: Hex; isExecuted: boolean }[] // other transactions at the same nonce
   phase?: string; error?: string; fatal?: string; execHash?: Hex; execOk?: boolean; open?: boolean
-  executedAs?: Hex | null; checkingExec?: boolean // the safeTxHash the chain says used this nonce (null: it can't tell)
+  executedAs?: Executed | null; checkingExec?: boolean // what the chain says used this nonce, and how it went (null: it can't tell)
   uploadError?: string // a signature or proposal made here that didn't reach the service
   loaded?: Promise<void>; posting?: Promise<void>
 }
@@ -45,6 +58,10 @@ type Draft = {
   excluded: string[] // "chainId:safe" of chains left out
   source: string
   nonces: Record<string, NonceChoice> // "chainId:safe" → the queued transaction to replace there; after the queue unless chosen
+  signing: Signing // chosen before Review, so preparing a link or on-chain batch never asks the Safe service what's queued
+  // The calls a source was read as, kept with it: a reload or Edit rebuilds from them without looking the source up again
+  // (a Safe{Wallet} link is looked up in the Safe service, which a link or on-chain batch never asks).
+  loaded?: { source: string; lines: string; note: string }
 }
 type Pick = Found & { selected: boolean }
 type Endpoint = 'rpc' | 'service'
@@ -58,9 +75,11 @@ type ProposerRead = { list?: svc.Delegation[]; error?: string; reading?: boolean
 let storageOk = true
 const store = {
   get: <T>(k: string, d: T): T => { try { return JSON.parse(localStorage.getItem(k) ?? '') ?? d } catch { return d } },
-  set: (k: string, v: unknown) => { try { localStorage.setItem(k, JSON.stringify(v)) } catch { storageOk = false } },
+  set: (k: string, v: unknown): boolean => { try { localStorage.setItem(k, JSON.stringify(v)); return true } catch { storageOk = false; return false } },
 }
-const blank = (): Draft => ({ safes: [''], mode: 'owners', owners: [], threshold: null, startedFrom: '', excluded: [], source: '', nonces: {} })
+const blank = (): Draft => ({ safes: [''], mode: 'owners', owners: [], threshold: null, startedFrom: '', excluded: [], source: '', nonces: {}, signing: 'service' })
+/** A draft from before the choice existed uses the Safe service. One this version doesn't know stays off it: fail closed. */
+const signingIn = (v: unknown): Signing => (v === undefined ? 'service' : SIGNINGS.includes(v as Signing) ? (v as Signing) : 'link')
 /** Reads a Safe address out of whatever was pasted: a plain address, chain:0x…, or a Safe{Wallet} link. */
 const addressIn = (s: string): Address | undefined => { const m = s.match(/0x[0-9a-fA-F]{40}(?![0-9a-fA-F])/); return m ? getAddress(m[0]) : undefined }
 /** Drafts saved by older versions kept all Safes in one text field. */
@@ -69,7 +88,9 @@ const asDraft = (d: Omit<Partial<Draft>, 'safes'> & { safes?: unknown }): Draft 
   const list = <T>(v: unknown): T[] => (Array.isArray(v) ? v : [])
   // Only choices that name the queued transaction to replace: an older draft's plain 'replace' didn't say which.
   const nonces = Object.fromEntries(Object.entries(d.nonces && typeof d.nonces === 'object' ? d.nonces : {}).filter(([, v]) => typeof v === 'string' && /^0x[0-9a-f]{64}$/i.test(v))) as Draft['nonces']
-  return { ...blank(), ...d, mode: d.mode === 'replicate' ? 'replicate' : 'owners', safes: safes.length ? safes : [''], owners: list<OwnerRow>(d.owners), excluded: list<string>(d.excluded), nonces }
+  const l = d.loaded as Draft['loaded'] | undefined
+  const loaded = l && typeof l.source === 'string' && typeof l.lines === 'string' && typeof l.note === 'string' ? { source: l.source, lines: l.lines, note: l.note } : undefined
+  return { ...blank(), ...d, mode: d.mode === 'replicate' ? 'replicate' : 'owners', safes: safes.length ? safes : [''], owners: list<OwnerRow>(d.owners), excluded: list<string>(d.excluded), nonces, signing: signingIn(d.signing), loaded }
 }
 const keyOf = (f: { chainId: number; safe: string }) => `${f.chainId}:${f.safe}`
 
@@ -78,7 +99,10 @@ const S = {
   d: asDraft(store.get<Partial<Draft>>('safesync:draft', {})),
   found: [] as Pick[], looking: new Set<string>(), lines: '', sourceNote: '', loadingSource: false,
   preparing: false, prepared: [] as Prep[], errors: [] as string[], names: {} as Record<string, Address>, link: '',
-  batch: null as Batch | null, id: '', rows: [] as Row[], loadError: '', pasted: '',
+  batch: null as Batch | null, encoded: '', id: '', rows: [] as Row[], loadError: '', pasted: '', // encoded: the batch's part of its link, as opened
+  // A link batch: whether the address bar holds every signature here ('behind': too long for it), whether it's updated yet
+  // (not before the signatures it was opened with are merged), merges under way, and what the last one did.
+  bar: 'ok' as 'ok' | 'behind', urlReady: false, merging: 0, mergeNote: '' as string | (() => string), // a function: worded as the rows stand now
   wallets: [] as Wallet[], provider: null as any, account: null as Address | null, walletMenu: false as false | MenuAt,
   delegations: {} as Record<string, DelegationLookup>, // keyed "account:chainId"
   signing: false, executing: false, waiting: false, current: null as Row | null, execQueue: [] as Row[], gas: {} as Record<string, Gas>, // gas keyed "account:safeTxHash"
@@ -90,9 +114,15 @@ const S = {
   // The changes made on it, kept in its link until they're done; the proposer being typed; the run that makes them.
   pChanges: { add: [], remove: [] } as ProposerChanges, newProposer: { address: '', label: '' }, proposerRun: '', proposersDone: '',
   delegateSigs: {} as Record<string, { totp: number; sig: Hex }>, // keyed "account:delegate", lowercase: one signature per hour
+  // A link or on-chain batch's contracts someone chose to look up on Sourcify ("chainId:address"); none until they do.
+  lookups: new Set<string>(),
+  viewing: null as Viewing | null, // the verified source shown under one call
 }
+/** A verified contract's source, shown under the call `where` it was asked for from; its request is made once. */
+type Viewing = { where: string; chainId: number; address: Address; name: string; pick?: number; state: 'loading' | 'ok' | 'error'; src?: verified.Source; error?: string }
 
 let queued = false
+verified.events.changed = () => update()
 const update = () => {
   if (queued) return
   queued = true
@@ -138,6 +168,9 @@ function applySettings() {
   store.set('safesync:settings', S.settings)
 }
 applySettings()
+// Fail closed: not one Safe service request while a link or on-chain batch is open, or a draft for one is being made,
+// whatever code path asks. (The proposers page is about delegates, not a batch.)
+svc.config.allowed = () => (S.mode === 'batch' ? !!S.batch && signingOf(S.batch) === 'service' : S.mode !== 'compose' || S.d.signing === 'service')
 // `bun run sandbox:fast` (test/sandbox.ts) drops the 1 req/s pacing, which only matters against the real service.
 if ((window as any).__SANDBOX__?.fast) svc.config.gapMs = 0
 
@@ -147,7 +180,7 @@ if ((window as any).__SANDBOX__?.fast) svc.config.gapMs = 0
 let run = 0
 function edited() {
   run++
-  S.prepared = []; S.link = ''; S.preparing = false
+  S.prepared = []; S.link = ''; S.preparing = false; S.lookups = new Set(); S.viewing = null
   store.set('safesync:draft', S.d); update()
 }
 
@@ -248,6 +281,7 @@ function goTo(n: Stage) {
   // Stepping back to the stage we came from is the browser's Back, so history doesn't fill with repeats.
   if (n < S.stage && history.state?.prev === n) return history.back()
   history.pushState({ stage: n, prev: S.stage }, '', location.pathname + location.search)
+  if (n === 3 && S.stage !== 3) verified.beginReview()
   S.stage = n; S.errors = []
   resume(); update(); scrollTo(0, 0)
 }
@@ -265,6 +299,7 @@ async function loadSource() {
   const src = S.d.source.trim()
   if (!src) return void (S.lines = '')
   const current = () => S.d.source.trim() === src // a slower answer for an older paste must not land
+  if (S.d.loaded?.source === src) { S.lines = S.d.loaded.lines; S.sourceNote = S.d.loaded.note; S.errors = []; return edited() }
   S.loadingSource = true; update()
   try {
     if (src.startsWith('{')) {
@@ -275,13 +310,14 @@ async function loadSource() {
       const hash = src.match(/0x[0-9a-fA-F]{64}/)?.[0] as Hex | undefined
       const chain = chainOf(src.match(/safe=([a-z0-9-]+):/i)?.[1] ?? src.match(/^([a-z0-9-]+):0x/i)?.[1] ?? '')
       if (!hash || !chain) throw new Error('Paste a Safe{Wallet} transaction link, or a Transaction Builder JSON file')
+      if (S.d.signing !== 'service') throw new Error("A Safe{Wallet} link is looked up in the Safe service, which this batch doesn't use: paste Transaction Builder JSON instead")
       const t = await svc.getTx(chain.id, hash)
       if (!current()) return
       if (!t) throw new Error('That transaction isn\'t in the Safe Transaction Service')
       S.lines = linesFromTx(t)
       S.sourceNote = `From ${chain.name} ${short(t.safe)}, nonce ${t.nonce}`
     }
-    S.errors = []
+    S.errors = []; S.d.loaded = { source: src, lines: S.lines, note: S.sourceNote }
   } catch (e) { if (!current()) return; S.lines = ''; S.sourceNote = ''; S.errors = [msg(e)] }
   finally { if (current()) S.loadingSource = false }
   edited()
@@ -485,10 +521,13 @@ async function prepare() {
   if (my === run) { S.preparing = false; update() }
 }
 
-/** Builds one Safe's transaction. What's already queued decides its nonce, so nothing queued is replaced unless chosen. */
+/**
+ * Builds one Safe's transaction. What's already queued decides its nonce, so nothing queued is replaced unless chosen.
+ * A link or on-chain batch doesn't ask the Safe service: it takes the Safe's on-chain nonce, and Review says so.
+ */
 async function prepareOne(x: Target, i: number, my: number, actions: Action[], names: Record<string, Address>) {
   let queue: Queued[] = []
-  const p: Prep = await prepareTarget(x, actions, names, async tx => {
+  const p: Prep = await prepareTarget(x, actions, names, S.d.signing !== 'service' ? undefined : async tx => {
     // A chain without a Safe service has no queue to read: the on-chain nonce it is.
     if (svc.serviceUrl(tx.chainId)) queue = await svc.queued(tx.chainId, tx.safe, tx.nonce).catch(e => { throw new Error(`Couldn't read the queue: ${msg(e)}`) })
     return pickNonce(tx, queue, S.d.nonces[keyOf(x)] ?? 'after').nonce
@@ -526,14 +565,22 @@ async function chooseNonce(p: Prep, choice: NonceChoice) {
 
 const prepKind = (p: Prep) => (p.error ? 'attention' : p.skip ? 'synced' : p.tx && !p.checking ? 'ready' : 'loading')
 
-/** Builds the link (once per Review) and copies it; the button itself says "Copied". */
+/** Builds the link, once per Review; false if an edit made meanwhile left it out of date. */
+async function buildLink(): Promise<boolean> {
+  if (S.link) return true
+  const my = run, ready = S.prepared.filter(p => prepKind(p) === 'ready')
+  const labels = Object.fromEntries(Object.entries(S.names).map(([n, a]) => [a.toLowerCase(), n]))
+  const title = titleFor(ready.map(p => ({ tx: p.tx!, owners: p.state?.owners, threshold: p.state?.threshold })))
+  const signing = S.d.signing === 'service' ? {} : { signing: S.d.signing } // in the link's header, which decides
+  const link = `${location.href.split('#')[0]}#${await encodeBatch({ title, created: Date.now(), txs: ready.map(p => p.tx!), labels, src: S.d, ...signing })}`
+  if (my !== run) return false
+  S.link = link
+  return true
+}
+/** Copies the link; the button itself says "Copied". A link too long to send is offered as a file instead. */
 async function copyLink() {
-  if (!S.link) {
-    const ready = S.prepared.filter(p => prepKind(p) === 'ready')
-    const labels = Object.fromEntries(Object.entries(S.names).map(([n, a]) => [a.toLowerCase(), n]))
-    const title = titleFor(ready.map(p => ({ tx: p.tx!, owners: p.state?.owners, threshold: p.state?.threshold })))
-    S.link = `${location.href.split('#')[0]}#${await encodeBatch({ title, created: Date.now(), txs: ready.map(p => p.tx!), labels, src: S.d })}`
-  }
+  if (!(await buildLink())) return
+  if (S.link.length > MAX_URL) return void ((S.errors = ['This link is too long to send or open: Save batch file, and send the file.']), update())
   try {
     await navigator.clipboard.writeText(S.link)
     S.copied = 'yes'
@@ -547,31 +594,141 @@ async function copyLink() {
 
 // ---------------------------------------------------------------- batch
 
-// Signatures are kept per safeTxHash, so they carry over when a batch is edited into a new link.
-const sigKey = (h: Hex) => `safesync:sig:${h}`
-const saveSigs = (r: Row) => store.set(sigKey(r.hash), Object.fromEntries(Object.entries(r.sigs).map(([k, s]) => [k, { owner: s.owner, sig: s.sig }])))
+// Signatures are kept per safeTxHash, so they carry over when a batch is edited into a new link. A link batch's are kept
+// under keys of their own, one per signer, so the same transaction in an ordinary link never finds them (nor uploads
+// them), and two tabs adding different signers never overwrite each other. On-chain approvals aren't kept: only the chain
+// says who approved. What this browser sent and the chain hasn't confirmed yet is, so a reload goes on waiting for it
+// instead of approving twice.
+const sigKey = (r: { hash: Hex }) => `safesync:sig:${r.hash}`
+/** The batch as a file, for a link too long to send: it opens in Safe Sync like the link. */
+async function saveBatchFile() {
+  if (!(await buildLink())) return
+  const id = S.link.match(/#(.*)$/)?.[1]
+  saveFile(S.link, `safe-sync-${id ? batchId(await decodeBatch(id)) : 'batch'}.txt`)
+}
+const proofKey = (h: Hex, owner: string) => `safesync:link-proof:${h}:${owner}`
+const oldProofKey = (h: Hex) => `safesync:link-sig:${h}` // where an earlier version kept a link batch's signatures: still read
+/** Keeps a row's signatures in this browser. When it won't store them, the row says so: they're only in this page. */
+function saveSigs(r: Row) {
+  if (r.mode === 'service') r.unsaved = !store.set(sigKey(r), Object.fromEntries(Object.entries(r.sigs).map(([k, s]) => [k, { owner: s.owner, sig: s.sig }])))
+  if (r.mode !== 'link') return
+  // Each signer's own key, written only if it holds nothing or a signature that sorts after this one (the one every
+  // browser keeps): a tab that reads the other's change never writes it back, so tabs settle instead of echoing.
+  let ok = true
+  for (const [k, x] of Object.entries(r.sigs)) {
+    const had = store.get<string>(proofKey(r.hash, k), '')
+    if (had !== x.sig && !(/^0x[0-9a-f]{130}$/.test(had) && had < x.sig)) ok = store.set(proofKey(r.hash, k), x.sig) && ok
+  }
+  r.unsaved = !ok
+}
+/** Every signature this browser keeps for these rows, from any tab or an earlier visit: unchecked, as found. */
+function keptSigs(rows: Row[]): [number, Hex][] {
+  let keys: string[] = []
+  try { keys = Object.keys(localStorage) } catch {}
+  return rows.flatMap((r, i) => [
+    ...keys.filter(k => k.startsWith(proofKey(r.hash, ''))).map(k => store.get<unknown>(k, '')),
+    ...Object.values(store.get<Record<string, { sig?: unknown }>>(oldProofKey(r.hash), {})).map(x => x?.sig),
+  ].filter((x): x is Hex => typeof x === 'string' && /^0x[0-9a-fA-F]{130}$/.test(x)).map((x): [number, Hex] => [i, x]))
+}
+// On-chain approvals sent from this browser and not confirmed yet, per safeTxHash: owner (lowercase) → transaction. Each
+// change reads the store first, so two pages of one batch (or a batch opened again) don't undo each other's.
+const approvingKey = (h: Hex) => `safesync:approving:${h}`
+const sentApprovals = (h: Hex) => Object.fromEntries(Object.entries(store.get<Record<string, Hex>>(approvingKey(h), {})).filter(([, t]) => /^0x[0-9a-f]{64}$/i.test(t)))
+function holdApproval(r: Row, owner: string, tx: Hex) {
+  r.approving = { ...r.approving, [owner]: tx }
+  if (!store.set(approvingKey(r.hash), { ...sentApprovals(r.hash), [owner]: tx })) r.error = "Sent, but this browser couldn't save that it was: don't approve again before it confirms"
+}
+function releaseApproval(r: Row, owner: string, tx: Hex) {
+  if (r.approving?.[owner] === tx) delete r.approving[owner]
+  if (r.unconfirmed) delete r.unconfirmed[owner]
+  const all = sentApprovals(r.hash)
+  if (all[owner] === tx) { delete all[owner]; store.set(approvingKey(r.hash), all) }
+}
 
-async function openBatch(encoded: string) {
+// Each link opened gets an id: work begun for an earlier one (its decode, a merge, a wallet run) stops instead of landing
+// on this one. What a wallet already returned still goes to the row it was asked for. `shown`: the id of the batch on
+// screen, so nothing updates the address bar for it once another link is being opened.
+let opened = 0, shown = 0
+// Browser history can refer back to a large file without putting its contents in the URL or in persistent storage.
+const filePages = new Map<string, string>()
+let activeFile: string | undefined
+
+/**
+ * A batch's link: the batch after the #, and for a link batch a dot and its signatures. From a batch file, the address
+ * bar gets the link if it can hold it; a reload then starts from there.
+ */
+async function openBatch(fragment: string, from: 'link' | 'file' = 'link') {
+  const my = ++opened
+  stop()
+  const dot = fragment.indexOf('.'), encoded = dot < 0 ? fragment : fragment.slice(0, dot), signed = dot < 0 ? undefined : fragment.slice(dot + 1)
   try {
-    const batch = await decodeBatch(encoded)
-    S.batch = batch; S.id = batchId(batch); S.mode = 'batch'; S.loadError = ''
+    const batch = await decodeBatch(encoded), mode = signingOf(batch)
+    if (my !== opened) return
+    activeFile = from !== 'file' && !location.hash && typeof history.state?.file === 'string' ? history.state.file : undefined
+    S.batch = batch; S.encoded = encoded; S.id = batchId(batch); S.mode = 'batch'; S.loadError = ''; S.notice = ''
+    S.bar = 'ok'; S.urlReady = false; S.mergeNote = ''; S.lookups = new Set(); S.viewing = null; shown = my
+    verified.beginReview()
     S.rows = batch.txs.map(tx => {
-      const hash = safeTxHash(tx), saved = store.get<Record<string, { owner: Address; sig: Hex }>>(sigKey(hash), {})
-      return { tx, hash, sigs: Object.fromEntries(Object.entries(saved).map(([k, s]) => [k, { ...s, posted: false }])), svc: 'loading', proposed: false, readAt: 0, others: [] }
+      const hash = safeTxHash(tx), r: Row = { tx, hash, mode, sigs: {}, svc: 'loading', proposed: false, readAt: 0, others: [] }
+      if (mode === 'onchain') r.approving = sentApprovals(hash)
+      if (mode === 'service') r.sigs = Object.fromEntries(Object.entries(store.get<Record<string, { owner: Address; sig: Hex }>>(sigKey(r), {})).map(([k, s]) => [k, { ...s, posted: false }]))
+      return r
     })
+    if (from === 'file') {
+      const url = `${base()}#${encoded}`
+      if (url.length <= MAX_URL) history.pushState(null, '', url)
+      else {
+        activeFile = crypto.getRandomValues(new Uint32Array(4)).join('-')
+        filePages.set(activeFile, fragment)
+        history.pushState({ file: activeFile }, '', base()); S.bar = 'behind'
+      }
+    }
     S.rows.forEach(r => (r.loaded = loadRow(r)))
-  } catch (e) { S.loadError = `This link is not a valid batch: ${msg(e)}`; S.mode = 'batch' }
+    if (mode === 'link') {
+      // The link's signatures, then what this browser kept: one merge each, and then the address bar holds them all.
+      const rows = S.rows
+      addSigned(signed === undefined ? [] : [{ sigs: signed }], signed !== undefined)
+        .then(() => S.rows === rows ? addKept('kept in this browser') : undefined)
+        .then(() => { if (S.rows === rows) { S.urlReady = true; syncUrl(); update() } })
+    } else if (signed !== undefined) S.notice = "This link carries signatures, but this batch doesn't take them from links: they were left out."
+  } catch (e) {
+    if (my !== opened) return
+    S.batch = null; S.rows = []; S.loadError = `This ${from === 'file' ? 'file' : 'link'} is not a valid batch: ${msg(e)}`; S.mode = 'batch'
+  }
   update()
 }
 
 async function loadRow(r: Row) {
+  const seq = (r.reads = (r.reads ?? 0) + 1)
   try {
     const [st, h] = await Promise.all([readSafe(r.tx.chainId, r.tx.safe), onchainHash(r.tx)])
+    if (seq !== r.reads) return // a newer read of this row answers instead
     if (h !== r.hash) r.fatal = `Hash mismatch: the Safe computes ${h}`
-    r.owners = st.owners; r.threshold = st.threshold; r.chainNonce = st.nonce
-  } catch (e) { r.error = `Couldn't read the chain: ${msg(e)}` }
+    r.owners = st.owners; r.threshold = st.threshold; r.chainNonce = st.nonce; r.last = { owners: st.owners, threshold: st.threshold }
+  } catch (e) {
+    if (seq !== r.reads) return
+    r.error = `Couldn't read the chain: ${msg(e)}`
+    // Without the service there's nothing else to go on: what an earlier read said counts for nothing now.
+    if (r.mode !== 'service') r.owners = r.threshold = r.chainNonce = undefined
+  }
   update()
-  if (svc.serviceUrl(r.tx.chainId)) await readService(r)
+  if (r.mode === 'onchain') {
+    // Without the approvals the count means nothing: the row can't be read, rather than show none and invite approving again.
+    if (r.owners) await readApprovals(r).catch(e => { r.error = `Couldn't read approvals: ${msg(e)}`; r.owners = r.threshold = r.chainNonce = undefined })
+    else r.sigs = {}
+    // Approvals sent from here: once the Safe counts one it's done; until then it's followed to its receipt (after a reload too).
+    for (const [owner, tx] of Object.entries(r.approving ?? {})) r.sigs[owner] ? releaseApproval(r, owner, tx) : watchApproval(r, owner, tx)
+    r.svc = 'off'
+  } else if (r.mode === 'link') {
+    // Read, the owners decide: anyone else's signature goes. Not read, every signature stays, waiting for the check.
+    await verify(r)
+    if (r.owners) {
+      const held: Held = new Map(Object.entries(r.sigs).map(([k, x]) => [k, { owner: x.owner, sig: x.sig }]))
+      if (keepOwners(r.owners, held)) { for (const k of Object.keys(r.sigs)) if (!held.has(k)) delete r.sigs[k]; syncUrl() }
+    }
+    r.svc = 'off'
+  }
+  else if (svc.serviceUrl(r.tx.chainId)) await readService(r)
   else { r.svc = 'none'; await verify(r) }
   // The nonce is used and the service doesn't say by this transaction: the Safe's own events do (a service can lag).
   if (r.chainNonce !== undefined && r.chainNonce > r.tx.nonce && !r.svcExecuted && !r.execOk) {
@@ -587,12 +744,13 @@ async function loadRow(r: Row) {
 
 /** Read trusted transactions at this nonce, with a hash lookup if ours is absent or still unsigned. */
 async function readService(r: Row) {
+  if (r.mode !== 'service') return
   try {
     const all = await svc.atNonce(r.tx.chainId, r.tx.safe, r.tx.nonce)
     const t = all.find(x => x.safeTxHash.toLowerCase() === r.hash.toLowerCase()) ?? await svc.getTx(r.tx.chainId, r.hash)
     // Anyone can post an unsigned proposal, so only a trusted (or executed) competitor counts.
     r.others = all.filter(x => x !== t && (x.trusted || x.isExecuted)).map(x => ({ safeTxHash: x.safeTxHash, isExecuted: x.isExecuted }))
-    r.proposed = !!t; r.trusted = t?.trusted; r.svcExecuted = t?.isExecuted; r.readAt = Date.now(); r.svc = 'ok'
+    r.proposed = !!t; r.trusted = t?.trusted; r.svcExecuted = !!t?.isExecuted && t.isSuccessful !== false; r.readAt = Date.now(); r.svc = 'ok'
     r.proposer = t?.proposedByDelegate ?? undefined
     // The service is the truth: a local signature counts as uploaded only if the service has it
     // (a proposal can be deleted in Safe{Wallet}; an upload can fail after the device signed).
@@ -607,7 +765,251 @@ async function verify(r: Row) {
   for (const [k, s] of Object.entries(r.sigs)) if ((await sigOwner(r.hash, s.sig).catch(() => undefined))?.toLowerCase() !== k) delete r.sigs[k]
 }
 
+/**
+ * On-chain approvals count only as the Safe reports them, for this exact hash and its current owners: the approved-hash
+ * entries execution needs are built from that read alone. A read that fails leaves nothing counted, and throws.
+ */
+async function readApprovals(r: Row) {
+  r.sigs = {}
+  if (!r.owners) throw new Error("the Safe's owners couldn't be read")
+  const approved = await approvals(r.tx.chainId, r.tx.safe, r.hash, r.owners, r.approvedAt)
+  r.sigs = Object.fromEntries(approved.map(o => [o.toLowerCase(), { owner: o, sig: approvedSig(o), posted: false }]))
+}
+
+/**
+ * The Safe as it is right before a decision: its owners, threshold and nonce, and on-chain approvals where they count.
+ * Without the service, a read that fails leaves nothing of the earlier one to act on.
+ */
+async function fresh(r: Row) {
+  try {
+    const st = await readSafe(r.tx.chainId, r.tx.safe)
+    r.owners = st.owners; r.threshold = st.threshold; r.chainNonce = st.nonce; r.last = { owners: st.owners, threshold: st.threshold }
+    if (r.mode === 'onchain') await readApprovals(r)
+  } catch (e) {
+    if (r.mode !== 'service') r.owners = r.threshold = r.chainNonce = undefined
+    throw e
+  }
+}
+
+/** Reads a row again, keeping what it says needs attention. */
+function reload(r: Row) { r.svc = 'loading'; r.loaded = loadRow(r); update() }
+
+/**
+ * Follows an approval this browser sent until its receipt, once per transaction however many pages of its batch hold it:
+ * each row holding it hears the end. Mined (or replaced by another transaction of the account's, whose receipt comes
+ * instead), it's let go and the Safe read again, and only that read counts it. Not seen in time, or the RPC failing,
+ * proves nothing: it stays held, so it isn't sent twice, and the row says so. Refresh looks again; if the wallet shows it
+ * was dropped, Approve again lets it go.
+ */
+const receipts = new Map<Hex, Promise<{ status: 'success' | 'reverted'; blockNumber: bigint }>>()
+function watchApproval(r: Row, owner: string, tx: Hex, justSent = false) {
+  const c = client(r.tx.chainId)
+  let wait = receipts.get(tx)
+  if (!wait) {
+    receipts.set(tx, (wait = c.waitForTransactionReceipt({ hash: tx, timeout: 600_000 })))
+    wait.catch(() => {}).finally(() => receipts.delete(tx))
+  }
+  // Followed again (a reload, Refresh): an RPC that doesn't know the transaction at all may never see it mined, so the
+  // row says so at once. Not right after sending, when an RPC may not have it yet.
+  if (!justSent) c.getTransaction({ hash: tx }).catch(e => {
+    if (/could not be found/i.test(msg(e)) && r.approving?.[owner] === tx) r.unconfirmed = { ...r.unconfirmed, [owner]: "the RPC doesn't know this transaction" }, update()
+  })
+  wait.then(rc => {
+    if (r.approving?.[owner] !== tx) return // let go of meanwhile
+    if (rc.status === 'success') r.approvedAt = rc.blockNumber > (r.approvedAt ?? 0n) ? rc.blockNumber : r.approvedAt
+    else r.error = 'The approval transaction reverted: approve again'
+    releaseApproval(r, owner, tx); reload(r)
+  }, e => {
+    if (r.approving?.[owner] !== tx) return
+    r.unconfirmed = { ...r.unconfirmed, [owner]: /timed? ?out/i.test(msg(e)) ? 'not confirmed after 10 minutes' : msg(e) }; update()
+  })
+}
+/** The account's approval on a row is gone for good (dropped or replaced, as its wallet shows): it may approve again. */
+function letGo(r: Row) {
+  const owner = S.account?.toLowerCase(), tx = owner && r.approving?.[owner]
+  if (tx) releaseApproval(r, owner, tx)
+  update()
+}
+
+// ---- signed links (link batches)
+
+/** Longer than this, a link isn't put in the address bar or copied: Save signed batch makes a file of it instead. */
+const MAX_URL = 65_536
+const base = () => location.href.split('#')[0]
+/** Every signature here, verified or waiting for its owner check, as the signatures part of a link. */
+const proofs = (rows: Row[]) => rows.flatMap((r, i) => Object.values(r.sigs).map(x => ({ i, owner: x.owner, sig: x.sig })))
+/** The link for what's here: the batch exactly as it was opened, and every signature, the same in any browser. */
+function signedUrl(): string {
+  const all = proofs(S.rows)
+  return `${base()}#${S.encoded}${all.length ? `.${encodeSigs(S.batch!, all)}` : ''}`
+}
+/**
+ * Puts what's here in the address bar, in place of the link that was there (Back still leaves the page, and the page
+ * stays where it is). Too long for it, the address bar keeps what it had, and the page says so.
+ */
+function syncUrl() {
+  if (shown !== opened || S.mode !== 'batch' || !S.batch || signingOf(S.batch) !== 'link' || !S.urlReady) return
+  const url = signedUrl()
+  if (activeFile) filePages.set(activeFile, url.slice(url.indexOf('#') + 1))
+  if (url.length <= MAX_URL && location.href !== url) {
+    try { history.replaceState(history.state, '', url) } catch { /* This browser cannot update the address bar. */ }
+  }
+  S.bar = url.length <= MAX_URL && location.href === url ? 'ok' : 'behind'
+  update()
+}
+
+/** Copies what the address bar holds: this batch with every signature here (or, for long links, the signatures alone). */
+function copySigned(bare = false) {
+  const all = proofs(S.rows), pending = S.rows.filter(r => !r.owners).reduce((n, r) => n + Object.keys(r.sigs).length, 0)
+  const text = bare ? `${BUNDLE}${encodeSigs(S.batch!, all)}` : signedUrl()
+  if (!bare && text.length > MAX_URL) return void ((S.notice = 'Too long for a link: Save signed batch makes a file of it instead.'), update())
+  copy(text, `Copied ${bare ? 'the signatures' : 'this page\'s link'}: ${plural(all.length, 'signature')}${pending ? `, ${pending} waiting for an owner check` : ''}.`)
+}
+/** One text file with the batch and every signature here: it opens in Safe Sync, or adds to the same batch open elsewhere. */
+function saveFile(url: string, name: string) {
+  const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([fileText(url)], { type: 'text/plain' })), download: name })
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(a.href), 60_000)
+}
+function saveSigned() {
+  saveFile(signedUrl(), `safe-sync-${S.id}.txt`)
+  S.notice = `Saved safe-sync-${S.id}.txt with ${plural(proofs(S.rows).length, 'signature')}: send it as a file. It opens in Safe Sync, or adds to the same batch.`; update()
+}
+
+/**
+ * "Added 0x12…34's signature · 2 of 3 on Base": what a merge did, beside Copy signed link. Signers are named by the
+ * address their signature recovers to; a label in the link is the proposer's, so it doesn't name them.
+ */
+function mergeNote(m: Merge, rows: Row[], problems: string[], where = ''): () => string {
+  return () => {
+    // What a merge added and is still here: a signature its Safe's owners have since shown isn't an owner's is gone.
+    const added = m.added.filter(a => rows[a.i].sigs[a.owner.toLowerCase()]), notOwner = m.notOwner + m.added.length - added.length
+    if (where && !added.length) return '' // nothing new from this browser's own keeping: nothing to say
+    const parts: string[] = []
+    if (added.length) {
+      const who = [...new Set(added.map(a => short(a.owner)))]
+      // Each Safe it added to, by where it stands now: "2 of 3 on Base, Gnosis; owner check pending on Linea".
+      const at = new Map<string, string[]>()
+      for (const i of [...new Set(added.map(a => a.i))].sort((x, y) => x - y)) {
+        const r = rows[i], k = r.owners ? `${validSigs(r).length} of ${r.threshold}` : 'owner check pending'
+        at.set(k, [...(at.get(k) ?? []), chainName(r.tx.chainId)])
+      }
+      const on = [...at].map(([k, names]) => `${k} on ${names.length > 4 ? plural(names.length, 'Safe') : names.join(', ')}`)
+      const signers = who.length > 3 ? `${who.slice(0, 3).join(', ')} and ${who.length - 3} more` : who.join(', ')
+      parts.push(`Added ${added.length === 1 ? `${who[0]}'s signature` : `${plural(added.length, 'signature')} from ${signers}`} · ${on.join('; ')}`)
+      if (m.duplicate) parts.push(`${m.duplicate} already included`)
+    } else if (!problems.length && !notOwner && !m.invalid) parts.push('Already included')
+    if (notOwner) parts.push(`${notOwner} not from an owner`)
+    if (m.invalid) parts.push(`${m.invalid} not valid for this batch`)
+    return `${[...parts, ...problems].join(' · ')}.${where ? ` (${where})` : ''}`
+  }
+}
+const noteText = () => (typeof S.mergeNote === 'function' ? S.mergeNote() : S.mergeNote)
+
+/**
+ * The one merge for a link batch: a link opened, links or a file added, signatures this browser kept, another tab's.
+ * One at a time, into the rows it started from and dropped if another link opens meanwhile. A pending chain read
+ * leaves that row’s proofs available to share while its owner check is pending. What's merged is kept
+ * in this browser and put in the address bar; `say` makes the line shown beside Copy signed link (none: nothing shown).
+ */
+let merging = Promise.resolve()
+function mergeInto(collect: (b: Batch, rows: Row[]) => Promise<{ lists: [number, Hex][][]; problems: string[] }>, say: (m: Merge, rows: Row[], problems: string[]) => (() => string) | undefined): Promise<void> {
+  const b = S.batch, rows = S.rows, at = opened
+  const here = () => at === opened && S.batch === b && S.rows === rows
+  if (!b || signingOf(b) !== 'link') return Promise.resolve()
+  S.merging++; update()
+  const run = merging.then(async () => {
+    if (!here()) return
+    const { lists, problems } = await collect(b, rows)
+    if (!here()) return
+    const held: Held[] = rows.map(r => new Map(Object.entries(r.sigs).map(([k, x]) => [k, { owner: x.owner, sig: x.sig }])))
+    const total: Merge = { added: [], duplicate: 0, notOwner: 0, invalid: 0, pending: 0 }
+    for (const sigs of lists) {
+      const m = await mergeSigs(rows.map(r => r.hash), rows.map(r => r.owners), held, sigs)
+      total.added.push(...m.added); total.duplicate += m.duplicate; total.notOwner += m.notOwner; total.invalid += m.invalid; total.pending += m.pending
+    }
+    if (!here()) return
+    // A Safe may finish reading while signatures are being recovered. Its latest known owners decide what stays.
+    rows.forEach((r, i) => { if (r.owners) keepOwners(r.owners, held[i]) })
+    const verifiedOrPending = total.added.filter(a => held[a.i].has(a.owner.toLowerCase()))
+    total.notOwner += total.added.length - verifiedOrPending.length
+    total.added = verifiedOrPending
+    const size = rows.reduce((n, r, i) => {
+      const owners = new Set([...Object.keys(r.sigs), ...held[i].keys()])
+      if (r.linkSigner) owners.add(r.linkSigner)
+      return n + owners.size
+    }, 0)
+    if (size > MAX_SIGS) {
+      S.mergeNote = `This batch can hold ${MAX_SIGS} signatures. The added links would exceed that limit. Your existing signatures are still here.`
+      return
+    }
+    // Added to what the rows hold now, never in place of it: a signature made meanwhile stays.
+    rows.forEach((r, i) => {
+      let changed = false
+      for (const [k, x] of held[i]) if (!r.sigs[k] || x.sig < r.sigs[k].sig) { r.sigs[k] = { ...x, posted: false }; changed = true }
+      if (changed) saveSigs(r)
+    })
+    syncUrl()
+    const note = say(total, rows, problems)
+    if (note !== undefined) S.mergeNote = note
+  }).finally(() => { S.merging--; update() })
+  merging = run.catch(() => {})
+  return run
+}
+/** Signed links, bundles or a batch file's contents: for this very batch only, each checked. */
+const addSigned = (items: SignedItem[], say = true) => mergeInto(async b => {
+  const lists: [number, Hex][][] = [], problems = new Set<string>()
+  for (const item of items) { try { lists.push(await signaturesFor(b, item)) } catch (e) { problems.add(msg(e)) } }
+  return { lists, problems: [...problems] }
+}, (m, rows, problems) => (say ? mergeNote(m, rows, problems) : undefined))
+/** What this browser keeps for the batch (from an earlier visit, or another tab): said only if it adds something. */
+const addKept = (where: string) => mergeInto(async (_, rows) => ({ lists: [keptSigs(rows)], problems: [] }),
+  (m, rows) => (m.added.length ? mergeNote(m, rows, [], where) : undefined))
+
+// Another tab of this browser added signatures to this batch, or this one comes back to the front: take what's kept.
+let settling: ReturnType<typeof setTimeout> | undefined
+function fromOtherTabs() {
+  if (S.mode !== 'batch' || !S.batch || signingOf(S.batch) !== 'link' || !S.urlReady) return
+  clearTimeout(settling)
+  settling = setTimeout(() => addKept('from another tab'), 50)
+}
+window.addEventListener('storage', e => { if (e.key && S.rows.some(r => e.key!.startsWith(proofKey(r.hash, '')))) fromOtherTabs() })
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') fromOtherTabs() })
+
+async function pasteSigned() {
+  try {
+    const items = findSigned(S.pasted)
+    if (!items.length) return void ((S.mergeNote = 'No signed link or signatures in that text.'), update())
+    S.pasted = ''; await addSigned(items)
+  } catch (e) { S.mergeNote = msg(e); update() }
+}
+/** A file chosen in a file input: its text, within what a batch file can be. */
+async function chosenText(e: Event): Promise<string | undefined> {
+  const input = e.target as HTMLInputElement, f = input.files?.[0]
+  input.value = ''
+  if (!f) return
+  if (f.size > MAX_FILE) throw new Error('That file is too large to be a Safe Sync batch')
+  return f.text()
+}
+/** A batch file, opened in an empty app. */
+async function openFile(e: Event) {
+  try {
+    const t = await chosenText(e)
+    if (!t) return
+    const { batch, sigs } = readFile(t)
+    await openBatch(sigs ? `${batch}.${sigs}` : batch, 'file')
+  } catch (err) { S.errors = [msg(err)]; update() }
+}
+/** A batch file added to the same batch, open here: its signatures merge like a link's. */
+async function addFile(e: Event) {
+  try {
+    const t = await chosenText(e)
+    if (t) await addSigned([readFile(t)])
+  } catch (err) { S.mergeNote = msg(err); update() }
+}
+
 function post(r: Row, s: Sig) {
+  if (r.mode !== 'service') return
   s.uploading = true
   r.posting = (r.posting ?? Promise.resolve()).then(async () => {
     if (s.posted) return void (s.uploading = false)
@@ -627,6 +1029,7 @@ function post(r: Row, s: Sig) {
  * It counts once the service lists it as proposed by this proposer.
  */
 function postProposal(r: Row, from: Address, sig: Hex) {
+  if (r.mode !== 'service') return
   r.proposing = true
   r.posting = (r.posting ?? Promise.resolve()).then(async () => {
     try {
@@ -666,10 +1069,18 @@ const isOwner = (r: Row, a?: Address | null) => !!a && !!r.owners?.some(o => o.t
 const validSigs = (r: Row) => Object.values(r.sigs).filter(s => isOwner(r, s.owner))
 function status(r: Row): { kind: Kind; text: string; detail?: string } {
   if (r.fatal) return { kind: 'blocked', text: 'hash mismatch', detail: r.fatal }
-  if (r.chainNonce === undefined) return r.error ? { kind: 'unknown', text: "couldn't read the chain" } : { kind: 'loading', text: 'loading…' }
+  if (r.chainNonce === undefined) {
+    const held = Object.keys(r.sigs).length, last = r.last ? ` Last read: ${r.last.owners.filter(o => r.sigs[o.toLowerCase()]).length} of ${r.last.threshold}, not counted now.` : ''
+    if (!r.error && !(r.mode === 'link' && held)) return { kind: 'loading', text: 'loading…' }
+    return r.mode === 'link' && held
+      ? { kind: 'unknown', text: 'owner check pending', detail: `${plural(held, 'signature')} here wait for this Safe's owners to be read: they travel in the link, but don't count until then. ↻ reads it again.${last}` }
+      : { kind: 'unknown', text: "couldn't read the chain", detail: `${r.error}.${last}` }
+  }
   if (r.chainNonce > r.tx.nonce) {
-    if (r.svcExecuted || r.execOk || r.executedAs?.toLowerCase() === r.hash.toLowerCase()) return { kind: 'executed', text: 'executed' }
+    const ran = r.executedAs?.hash.toLowerCase() === r.hash.toLowerCase() // the Safe's events say this transaction used the nonce
+    if (r.svcExecuted || r.execOk || (ran && r.executedAs!.ok)) return { kind: 'executed', text: 'executed' }
     if (r.svc === 'loading' || r.execHash || r.checkingExec) return { kind: 'loading', text: 'checking…' }
+    if (ran) return { kind: 'blocked', text: `executed and failed: nonce ${r.tx.nonce} is used`, detail: 'The Safe ran this transaction and reported ExecutionFailure: none of it took effect, and its nonce is spent' }
     if (r.executedAs || r.others.some(o => o.isExecuted)) return { kind: 'blocked', text: `nonce ${r.tx.nonce} was used by another transaction` }
     return { kind: 'unknown', text: `nonce ${r.tx.nonce} is used; can't confirm it was this transaction` }
   }
@@ -677,13 +1088,15 @@ function status(r: Row): { kind: Kind; text: string; detail?: string } {
   const n = validSigs(r).length, t = r.threshold!
   if (n >= t) return r.chainNonce === r.tx.nonce ? { kind: 'ready', text: 'ready to execute' } : { kind: 'waiting', text: `signed; nonce ${r.chainNonce} must execute first` }
   // Short in the row's badge ("2/5", sigCount); the tooltip spells it out.
-  const detail = r.proposed && r.trusted === false ? 'Proposed unsigned: Safe{Wallet} lists it once an owner signs' : `${n === 0 && r.proposed ? 'Proposed, ' : ''}${n} of ${t} signatures`
+  const detail = r.proposed && r.trusted === false ? 'Proposed unsigned: Safe{Wallet} lists it once an owner signs' : `${n === 0 && r.proposed ? 'Proposed, ' : ''}${n} of ${t} ${r.mode === 'onchain' ? 'approvals on-chain' : 'signatures'}`
   return { kind: 'collecting', text: `${n}/${t}`, detail }
 }
 const needsWork = (r: Row) => ['collecting', 'ready', 'waiting'].includes(status(r).kind)
 const loadingRow = (r: Row) => status(r).kind === 'loading' || r.svc === 'loading'
 const mine = (r: Row) => !!S.account && !!r.sigs[S.account.toLowerCase()]
-const canSign = (r: Row) => isOwner(r, S.account) && !mine(r) && status(r).kind === 'collecting'
+/** An on-chain approval the account sent from here that the chain hasn't confirmed yet: not sent again meanwhile. */
+const approving = (r: Row) => !!S.account && !!r.approving?.[S.account.toLowerCase()]
+const canSign = (r: Row) => isOwner(r, S.account) && !mine(r) && !approving(r) && status(r).kind === 'collecting'
 /** A proposer, on a transaction nobody has proposed yet (or only unsigned: a proposer's signed proposal makes it trusted). */
 const canPropose = (r: Row) => !!S.account && r.svc === 'ok' && !r.proposing && !isOwner(r, S.account) && isDelegate(r, S.account)
   && (!r.proposed || r.trusted === false) && status(r).kind === 'collecting'
@@ -744,17 +1157,23 @@ function disconnect() {
 document.addEventListener('click', e => { if (S.walletMenu && !(e.target as Element).closest?.('.wallet')) S.walletMenu = false, update() })
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && S.walletMenu) S.walletMenu = false, update() })
 
-async function ensureChain(id: number) {
-  const p = S.provider
-  if (Number(await p.request({ method: 'eth_chainId' })) === id) return
+/** Switches the wallet to chain `id` (adding it if the wallet lacks it), checking `ok` before each request. */
+async function ensureChain(id: number, ok: () => boolean = () => true) {
+  const p = S.provider, req = (method: string, params?: unknown[]) => { if (!ok()) throw new Stopped(); return p.request({ method, params }) }
+  if (Number(await req('eth_chainId')) === id) return
   try {
-    await p.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: toHex(id) }] })
+    await req('wallet_switchEthereumChain', [{ chainId: toHex(id) }])
   } catch (e: any) {
-    if (e?.code !== 4902 && !/unrecogni[sz]ed|not added|unknown chain|not supported/i.test(msg(e))) throw e
+    if (e instanceof Stopped || (e?.code !== 4902 && !/unrecogni[sz]ed|not added|unknown chain|not supported/i.test(msg(e)))) throw e
     const c = chainOf(id)!
-    await p.request({ method: 'wallet_addEthereumChain', params: [{ chainId: toHex(id), chainName: c.name, nativeCurrency: { name: c.symbol, symbol: c.symbol, decimals: 18 }, rpcUrls: c.rpcs, blockExplorerUrls: c.explorer ? [c.explorer] : undefined }] })
-    if (Number(await p.request({ method: 'eth_chainId' })) !== id) await p.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: toHex(id) }] })
+    await req('wallet_addEthereumChain', [{ chainId: toHex(id), chainName: c.name, nativeCurrency: { name: c.symbol, symbol: c.symbol, decimals: 18 }, rpcUrls: c.rpcs, blockExplorerUrls: c.explorer ? [c.explorer] : undefined }])
+    if (Number(await req('eth_chainId')) !== id) await req('wallet_switchEthereumChain', [{ chainId: toHex(id) }])
   }
+}
+/** Right before sending: the wallet is on the row's chain (a wallet can switch by itself, or refuse quietly). */
+async function onChain(id: number, ok: () => boolean) {
+  if (!ok()) throw new Stopped()
+  if (Number(await S.provider.request({ method: 'eth_chainId' })) !== id) throw new Error(`The wallet isn't on ${chainName(id)}`)
 }
 
 const rejected = (e: any) => e?.code === 4001 || e?.cause?.code === 4001 || /reject|denied|cancel/i.test(msg(e))
@@ -762,16 +1181,29 @@ const rejected = (e: any) => e?.code === 4001 || e?.cause?.code === 4001 || /rej
 // Each run gets an id; Pause bumps it, so an older run that wakes up after a pending request stops.
 let session = 0
 function stop(notice = '') { session++; S.signing = S.executing = false; S.execQueue = []; S.notice = notice; update() }
-/** One wallet request at a time; while it is pending the start buttons stay disabled, even after Pause. */
-async function ask<T>(f: () => Promise<T>): Promise<T> {
+/** A run that stopped between its checks and the wallet: nothing more is asked. */
+class Stopped extends Error { constructor() { super('Stopped') } }
+/**
+ * Starts a wallet run. `running` holds while it may go on: not paused or replaced by another run, the same account and
+ * wallet, the same link open. It is checked after every wait and right before each wallet request.
+ */
+function startRun() {
+  const my = ++session, account = S.account!, provider = S.provider, b = S.batch, at = opened
+  return { my, account, running: () => my === session && S.account === account && S.provider === provider && S.batch === b && at === opened }
+}
+/**
+ * One wallet request at a time, made only if `ok` still holds; while it is pending the start buttons stay disabled, even
+ * after Pause.
+ */
+async function ask<T>(f: () => Promise<T>, ok: () => boolean = () => true): Promise<T> {
+  if (!ok()) throw new Stopped()
   S.waiting = true; update()
   try { return await f() } finally { S.waiting = false; update() }
 }
 
 async function signAll() {
-  const account = S.account!, my = ++session
+  const { my, account, running } = startRun(), stopped = () => !running()
   S.signing = true; S.notice = ''; update()
-  const stopped = () => my !== session || S.account !== account
   // An owner signs; a proposer signs only to propose what nobody has proposed yet.
   const todo = (r: Row) => canSign(r) || canPropose(r)
   for (const r of S.rows) {
@@ -790,25 +1222,82 @@ async function signAll() {
     try {
       // Fresh reads right before involving the wallet: skip anything executed, completed or proposed meanwhile.
       r.phase = 'checking'; update()
-      const nonce = Number(await client(r.tx.chainId).readContract({ address: r.tx.safe, abi: SAFE_ABI, functionName: 'nonce' }))
-      if (nonce > r.tx.nonce) { r.chainNonce = nonce; continue }
-      if (r.svc !== 'none' && Date.now() - r.readAt > 30_000) await readService(r)
+      if (r.mode === 'service') {
+        const nonce = Number(await client(r.tx.chainId).readContract({ address: r.tx.safe, abi: SAFE_ABI, functionName: 'nonce' }))
+        if (nonce > r.tx.nonce) { r.chainNonce = nonce; continue }
+        if (r.svc !== 'none' && Date.now() - r.readAt > 30_000) await readService(r)
+      } else await fresh(r) // no service to say what changed: the owners and threshold as well as the nonce
       if (stopped() || !todo(r)) continue
       r.phase = 'switching network'; update()
-      await ask(() => ensureChain(r.tx.chainId))
-      if (stopped()) break
+      await ask(() => ensureChain(r.tx.chainId, running), running)
+      if (r.mode === 'link') {
+        if (!running()) break
+        if (r.sigs[account.toLowerCase()]) continue
+        if (proofs(S.rows).length >= MAX_SIGS) throw new Error(`This batch already holds its limit of ${MAX_SIGS} signatures`)
+        r.linkSigner = account.toLowerCase()
+      }
       r.phase = 'confirm in your wallet'; update()
-      const sig = normalizeSig(await ask(() => S.provider.request({ method: 'eth_signTypedData_v4', params: [account, walletTypedData(r.tx)] })))
+      const sig = normalizeSig(await ask(() => S.provider.request({ method: 'eth_signTypedData_v4', params: [account, walletTypedData(r.tx)] }), running))
       if ((await sigOwner(r.hash, sig))?.toLowerCase() !== account.toLowerCase()) throw new Error('The wallet returned a signature for a different account or message')
       r.error = undefined
-      if (!isOwner(r, account)) { postProposal(r, account, sig); continue }
+      if (r.mode === 'service' && !isOwner(r, account)) { postProposal(r, account, sig); continue }
+      if (r.mode === 'link' && r.owners && !isOwner(r, account)) { r.error = 'This account is no longer an owner'; continue }
       // Kept even if Pause was pressed while the wallet was open: it is a valid signature.
-      const s = (r.sigs[account.toLowerCase()] = { owner: account, sig, posted: false })
+      const previous = r.sigs[account.toLowerCase()]
+      if (r.mode === 'link' && previous && previous.sig <= sig.toLowerCase()) continue
+      const s = (r.sigs[account.toLowerCase()] = { owner: account, sig: (r.mode === 'link' ? sig.toLowerCase() : sig) as Hex, posted: false })
       saveSigs(r)
-      if (svc.serviceUrl(r.tx.chainId)) post(r, s)
+      if (r.mode === 'link') syncUrl()
+      if (r.mode === 'service' && svc.serviceUrl(r.tx.chainId)) post(r, s)
     } catch (e) {
+      if (e instanceof Stopped) break
       if (rejected(e)) stop('Paused: the request was rejected in your wallet.')
       else r.error = msg(e)
+    } finally { r.linkSigner = undefined; r.phase = undefined; update() }
+  }
+  done(my)
+}
+
+/**
+ * On-chain approvals: one approveHash transaction per Safe, each on its own network. The Safe is read again before
+ * switching networks and again right before the wallet, so nothing approved, executed or no longer owned is sent, and
+ * an approval already on its way isn't sent twice. A row that fails, or is rejected, says so and stays to do.
+ */
+async function approveAll() {
+  const { my, account, running } = startRun(), stopped = () => !running(), owner = account.toLowerCase()
+  S.signing = true; S.notice = ''; update()
+  for (const r of S.rows) {
+    if (stopped()) break
+    if (loadingRow(r)) { S.current = r; r.phase = 'waiting for this Safe to load'; update() }
+    await r.loaded
+    r.phase = undefined
+    if (stopped()) break
+    if (!canSign(r)) continue
+    S.current = r; r.error = undefined
+    try {
+      r.phase = 'checking'; update()
+      await fresh(r)
+      if (stopped() || !canSign(r)) continue
+      r.phase = 'switching network'; update()
+      await ask(() => ensureChain(r.tx.chainId, running), running)
+      r.phase = 'checking'; update()
+      await fresh(r)
+      if (stopped() || !canSign(r)) continue
+      const c = client(r.tx.chainId), data = approveData(r.hash)
+      const [gas, price] = await Promise.all([c.estimateGas({ account, to: r.tx.safe, data }), c.getGasPrice()])
+      r.approveCost = gas * price
+      // Sent meanwhile from another page of this batch: followed here instead of sent twice.
+      const sent = sentApprovals(r.hash)[owner]
+      if (sent) { r.approving = { ...r.approving, [owner]: sent }; watchApproval(r, owner, sent); continue }
+      await onChain(r.tx.chainId, running)
+      r.phase = 'confirm in your wallet'; update()
+      const tx: Hex = await ask(() => S.provider.request({ method: 'eth_sendTransaction', params: [{ from: account, to: r.tx.safe, data, gas: toHex((gas * 13n) / 10n) }] }), running)
+      // Sent is sent, even if the run stopped while the wallet was open: it's held on its own row and followed there.
+      holdApproval(r, owner, tx); watchApproval(r, owner, tx, true)
+    } catch (e) {
+      if (e instanceof Stopped) break
+      if (rejected(e)) { r.error = 'Rejected in your wallet'; stop('Paused: the request was rejected in your wallet.') }
+      else r.error = /insufficient funds/i.test(msg(e)) ? `Not enough ${chainOf(r.tx.chainId)?.symbol ?? 'ETH'} to pay for the approval` : msg(e)
     } finally { r.phase = undefined; update() }
   }
   done(my)
@@ -840,8 +1329,15 @@ function gasFor(r: Row): Gas {
   }
   return S.gas[key]
 }
+/**
+ * A link batch's signed execution isn't estimated until someone asks to execute it: an estimate sends the whole signed
+ * transaction to the RPC. Its gas is checked then, as every execution's is.
+ */
+const gasNow = (r: Row) => r.mode !== 'link'
+/** The wallet's gas for a row: checked now, or for a link batch only what its last execution attempt found. */
+const gasOf = (r: Row): Gas => (gasNow(r) ? gasFor(r) : S.gas[`${S.account}:${r.hash}`.toLowerCase()] ?? {})
 /** Ready, and the wallet has the gas: what Queue all executions takes. */
-const executable = (r: Row) => status(r).kind === 'ready' && !!S.account && !gasFor(r).checking && !gasFor(r).low
+const executable = (r: Row) => status(r).kind === 'ready' && !!S.account && !gasOf(r).checking && !gasOf(r).low
 
 /** Executions wait their turn: the wallet gets one at a time, each on its own network. */
 function queueExecutions(rows: Row[]) {
@@ -851,14 +1347,17 @@ function queueExecutions(rows: Row[]) {
   update()
 }
 async function runExecutions() {
-  const account = S.account!, my = ++session
+  const { my, account, running } = startRun(), stopped = () => !running()
   S.executing = true; update()
-  const stopped = () => my !== session || S.account !== account
   while (S.execQueue.length && !stopped()) {
     const r = S.execQueue.shift()!
     if (status(r).kind !== 'ready') continue
     S.current = r
     try {
+      // Only what the chain says now enables execution: the owners, threshold and nonce, and on-chain approvals.
+      r.phase = 'checking'; update()
+      await fresh(r)
+      if (status(r).kind !== 'ready') continue
       const c = client(r.tx.chainId), data = execData(r.tx, validSigs(r), r.threshold!)
       r.phase = 'simulating'; update()
       try { await c.call({ account, to: r.tx.safe, data }) } catch (e) {
@@ -866,19 +1365,24 @@ async function runExecutions() {
       }
       // Checked again: an earlier execution on this chain may have spent the gas. Short, it stays out (its row says so).
       const g = (S.gas[`${account}:${r.hash}`.toLowerCase()] = await gasCheck(r, account))
-      if (g.low || stopped()) continue
+      if (g.low) continue
       r.phase = 'switching network'; update()
-      await ask(() => ensureChain(r.tx.chainId))
-      if (stopped()) break
+      await ask(() => ensureChain(r.tx.chainId, running), running)
       r.phase = 'confirm in your wallet'; update()
-      r.execHash = await ask(() => S.provider.request({ method: 'eth_sendTransaction', params: [{ from: account, to: r.tx.safe, data, gas: toHex((g.gas! * 13n) / 10n) }] }))
-      // Only a successful receipt counts as executed; a broadcast hash alone doesn't.
+      await onChain(r.tx.chainId, running)
+      r.execHash = await ask(() => S.provider.request({ method: 'eth_sendTransaction', params: [{ from: account, to: r.tx.safe, data, gas: toHex((g.gas! * 13n) / 10n) }] }), running)
+      // Only the Safe's own ExecutionSuccess for this hash counts as executed; a broadcast hash or a receipt alone doesn't.
       c.waitForTransactionReceipt({ hash: r.execHash! }).then(rc => {
-        if (rc.status === 'success') r.execOk = true, r.chainNonce = r.tx.nonce + 1
-        else r.error = 'Execution reverted', r.execHash = undefined
+        const outcome = executionOutcome(rc, r.tx.safe, r.hash)
+        if (outcome === 'success') r.execOk = true, r.chainNonce = r.tx.nonce + 1
+        else {
+          r.error = outcome === 'failure' ? 'Execution reverted' : "The transaction went through, but the Safe didn't report executing this one"
+          r.execHash = undefined; reload(r)
+        }
         update()
       }, e => { r.error = msg(e); r.execHash = undefined; update() })
     } catch (e) {
+      if (e instanceof Stopped) break
       if (rejected(e)) stop('Paused: the request was rejected in your wallet.')
       else r.error = msg(e)
     } finally { r.phase = undefined; update() }
@@ -908,10 +1412,10 @@ async function importSigs() {
   update()
 }
 
-/** Reads one Safe again: its chain state and one Safe service request, instead of one per Safe in the link. */
+/** Reads one Safe again: its chain state and (an ordinary link's) one Safe service request, instead of one per Safe in the link. */
 function refreshRow(r: Row) {
   for (const k of Object.keys(S.gas)) if (k.endsWith(r.hash.toLowerCase())) delete S.gas[k]
-  r.error = r.uploadError = undefined; r.svc = 'loading'; r.loaded = loadRow(r); update()
+  r.error = r.uploadError = r.unconfirmed = undefined; r.svc = 'loading'; r.loaded = loadRow(r); update()
 }
 function refresh() {
   S.delegations = {}
@@ -920,9 +1424,9 @@ function refresh() {
 
 function edit() {
   if (!S.batch) return
-  stop()
+  opened++; stop()
   const src = S.batch.src as Partial<Draft> | null
-  S.d = asDraft(src && typeof src === 'object' ? src : {})
+  S.d = { ...asDraft(src && typeof src === 'object' ? src : {}), signing: signingOf(S.batch) } // the link's header decides
   history.pushState({ stage: 2 }, '', location.pathname + location.search)
   S.mode = 'compose'; S.stage = 2; S.found = []; edited()
   lookupAll().then(resume)
@@ -931,9 +1435,9 @@ function edit() {
 
 // ---------------------------------------------------------------- view helpers
 
-function copy(text: string) {
+function copy(text: string, done = 'Copied.') {
   Promise.resolve().then(() => navigator.clipboard.writeText(text)).then(
-    () => { S.notice = 'Copied.'; update(); setTimeout(() => { if (S.notice === 'Copied.') S.notice = '', update() }, 1500) },
+    () => { S.notice = done; update(); setTimeout(() => { if (S.notice === 'Copied.') S.notice = '', update() }, 1500) },
     () => { S.notice = "Couldn't copy: clipboard access was blocked"; update() },
   )
 }
@@ -972,14 +1476,15 @@ const stoppedIcon = html`<svg class="stopped" viewBox="0 0 16 16" aria-hidden="t
 /** A chain's round logo, when it's one the app knows. */
 const logo = (id: number) => (LOGO[id] ? html`<img class="logo" src=${LOGO[id]} alt="">` : nothing)
 const chainChip = (id: number) => html`<span class="chip" data-tip=${chainName(id)}>${logo(id)}${chainOf(id)?.short ?? id}</span>`
-const safeLink = (tx: { chainId: number; safe: string }, hash?: string) => {
-  const c = chainOf(tx.chainId), s = c?.service
+/** A Safe in Safe{Wallet}, or (no service on the chain, or a batch that keeps off it: `app` false) in the explorer. */
+const safeLink = (tx: { chainId: number; safe: string }, hash?: string, app = true) => {
+  const c = chainOf(tx.chainId), s = app ? c?.service : undefined
   if (s) return `${s.app}/${hash ? `transactions/tx?safe=${s.prefix}:${tx.safe}&id=multisig_${tx.safe}_${hash}` : `transactions/queue?safe=${s.prefix}:${tx.safe}`}`
   return c?.explorer ? `${c.explorer}/address/${tx.safe}` : undefined
 }
 /** A Safe's address in a list: opens its Safe{Wallet} transaction queue (or the explorer), with a copy button. */
-function safeAddr(chainId: number, safe: string, labels: Record<string, string>) {
-  const link = safeLink({ chainId, safe })
+function safeAddr(chainId: number, safe: string, labels: Record<string, string>, app = true) {
+  const link = safeLink({ chainId, safe }, undefined, app)
   return html`<span class="addr">
     ${link ? html`<a class="mono" href=${link} target="_blank" rel="noopener" data-tip=${safe} @click=${(e: Event) => e.stopPropagation()}>${short(safe)}</a>` : html`<span class="mono" data-tip=${safe}>${short(safe)}</span>`}
     ${copyButton(safe)}
@@ -987,6 +1492,8 @@ function safeAddr(chainId: number, safe: string, labels: Record<string, string>)
   </span>`
 }
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
+/** An amount of a chain's native token, to two significant digits. */
+const amount = (v: bigint) => { const n = Number(formatEther(v)); return n < 1e-6 ? '0' : n.toLocaleString('en-US', { maximumSignificantDigits: 2 }) }
 /** A status mark: what it means is its tooltip, and what a screen reader says. */
 const mark = (cls: string, tip: string, glyph = '') => html`<span class=${`ico ${cls}`} role="img" aria-label=${tip} data-tip=${tip}>${glyph}</span>`
 // Two kinds of waiting: work that blocks the next step spins on that step's own (disabled) button and says what it is
@@ -994,23 +1501,115 @@ const mark = (cls: string, tip: string, glyph = '') => html`<span class=${`ico $
 const waitButton = (text: string) => html`<button class="primary" disabled><i class="spin"></i>${text}</button>`
 const busyLine = (text: string) => html`<span class="small busy"><i class="spin"></i>${text}</span>`
 const fmt = ([t, n]: [number, number]) => `${t}-of-${n}`
-const argValue = (v: string, labels: Record<string, string>) => (isAddress(v) ? addr(v, labels) : v === 'this Safe' ? html`<b>this Safe</b>` : html`<span class="mono wrap">${v}</span>`)
+/** A call Safe Sync couldn't decode: what's left to check it by. */
+const SELECTOR_TIP = "Not decoded: no verified ABI explains these exact bytes. Check the selector, target and bytes yourself."
 
-/** Every decoded field, for the technical view. */
-function steps(list: Step[], labels: Record<string, string>) {
-  return html`<ol class="steps">${list.map(s => html`<li>
-    <span class="fn">${s.fn}</span> <span class="muted">on</span> <b>${s.target === 'self' ? 'this Safe' : addr(s.target, labels)}</b>
+// ---- verified contracts (Sourcify)
+
+/** The batch on screen, or the draft under review: how its approvals are collected. */
+const reviewMode = (): Signing => (S.mode === 'batch' && S.batch ? signingOf(S.batch) : S.d.signing)
+const lookKey = (chainId: number, a: string) => `${chainId}:${a.toLowerCase()}`
+/** Sourcify may be asked about this contract: for a Safe service batch always; otherwise once someone chose to load it. */
+const mayLookUp = (chainId: number, a: string) => reviewMode() === 'service' || S.lookups.has(lookKey(chainId, a))
+/** A transaction's steps, its calls to other contracts decoded as far as their verified ABIs are known here now. */
+const stepsOf = (tx: Omit<Tx, 'nonce'>) => describe(tx, (to, data) => verified.explain(tx.chainId, to, data))
+type Open = { chainId: number; to: Address; data: Hex; look: verified.Look }
+/** Load verified details (or Try again): these contracts may be looked up from now on, and are, freshly. */
+function loadVerified(list: Open[]) {
+  for (const o of list) S.lookups.add(lookKey(o.chainId, o.to))
+  for (const o of list) void verified.lookup(o.chainId, o.to, o.data, true, true)
+  update()
+}
+const MAX_SHOWN = 300_000
+/** Shows (or hides) a verified contract's source under the call `where`: one request per contract, when asked. */
+function viewSource(c: verified.Contract, where: string) {
+  if (S.viewing?.where === where && S.viewing.chainId === c.chainId && eq(S.viewing.address, c.address) && S.viewing.state !== 'error') return void ((S.viewing = null), update())
+  const v: Viewing = (S.viewing = { where, chainId: c.chainId, address: c.address, name: c.name, state: 'loading' })
+  update()
+  verified.source(c.chainId, c.address).then(src => {
+    v.state = 'ok'; v.src = src
+    // The file that defines the contract, when its name says so.
+    const main = src.files.findIndex(f => f.name.split('/').pop() === `${c.name}.sol`)
+    v.pick = main < 0 ? 0 : main
+  }, e => { v.state = 'error'; v.error = msg(e) }).finally(update)
+}
+function sourceView(v: Viewing) {
+  const repo = html`<a href=${verified.repoLink(v.chainId, v.address)} target="_blank" rel="noopener noreferrer">Sourcify ↗</a>`
+  if (v.state === 'loading') return busyLine('Loading the verified source from Sourcify…')
+  if (v.state === 'error') return html`<div class="small"><span class="warn">The source didn't load: ${v.error}.</span>
+    <button class="ghost" @click=${() => viewSource({ chainId: v.chainId, address: v.address, name: v.name, match: 'match', at: 0 }, v.where)}>Try again</button> or read it on ${repo}</div>`
+  const files = v.src!.files, f = files[v.pick ?? 0] ?? files[0], cut = f.content.length > MAX_SHOWN
+  return html`<div class="source">
+    <div class="row small">${files.length > 1 ? html`<select aria-label="Source file" @change=${(e: any) => { v.pick = Number(e.target.value); update() }}>
+      ${files.map((x, i) => html`<option value=${i} .selected=${i === v.pick}>${x.name}</option>`)}</select>` : html`<span class="mono">${f.name}</span>`}
+      <span class="grow muted">${plural(files.length, 'file')}</span>${repo}</div>
+    <pre class="mono">${cut ? f.content.slice(0, MAX_SHOWN) : f.content}</pre>
+    ${cut ? html`<div class="small muted">The first ${MAX_SHOWN.toLocaleString('en-US')} characters: the whole file is on ${repo}.</div>` : nothing}
+  </div>`
+}
+/** "exact match": Sourcify matched the deployed code including its metadata; "match": all but the metadata. */
+const matchText = (m: verified.Match) => (m === 'exact_match' ? 'exact match' : 'match, metadata differs')
+const contractRef = (c: verified.Contract) => html`${c.name ? html`<b>${c.name}</b> ` : nothing}<span class="mono" data-tip=${c.address}>${short(c.address)}</span>${copyButton(c.address)}
+  <span class="muted">(${matchText(c.match)})</span>`
+const clock = (t: number) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+/** Where a decoded call's ABI came from, and its source on request. */
+function originView(o: verified.Origin, where: string) {
+  const used = o.impl ?? o.called, open = S.viewing?.where === where && S.viewing.chainId === used.chainId && eq(S.viewing.address, used.address)
+  return html`<div class="small origin">
+    <span class="good">✓</span> ${o.impl
+      ? html`Called proxy ${contractRef(o.called)}. Decoded with the ABI Sourcify verified for its implementation ${contractRef(o.impl)}, as Sourcify resolved it at ${clock(o.impl.asOf)}.`
+      : html`Decoded with the ABI Sourcify verified for ${contractRef(o.called)} on this chain.`}
+    <button class="ghost" @click=${(e: Event) => { e.stopPropagation(); viewSource(used, where) }}>${open && S.viewing!.state !== 'error' ? 'Hide source' : 'View verified source'}</button>
+    ${open ? sourceView(S.viewing!) : nothing}
+  </div>`
+}
+/** In the summary: decoded by a verified ABI, said briefly; the details say which. */
+const verifiedMark = (o: verified.Origin) => html`<span class="verified" data-tip=${`Decoded with the verified ABI of ${(o.impl ?? o.called).name || 'this contract'}${o.impl ? `, the implementation Sourcify resolves this proxy to` : ''} (${matchText((o.impl ?? o.called).match)})`}>verified</span>`
+
+type ArgCtx = { safe: string; labels: Record<string, string>; full?: boolean }
+/** An argument's exact value, by its ABI type: arrays and tuples keep their structure, integers stay exact. */
+function argView(p: AbiParameter, v: unknown, c: ArgCtx): unknown {
+  const arr = p.type.match(/^(.*)\[\d*\]$/)
+  if (arr) {
+    const items = Array.isArray(v) ? v : [], inner = { ...p, type: arr[1] } as AbiParameter, max = c.full ? 500 : 8
+    return html`<span class="arr">[${items.slice(0, max).map((x, i) => html`${i ? ', ' : ''}${argView(inner, x, c)}`)}${items.length > max ? html`${max ? ', ' : ''}<span class="muted">… ${items.length - max} more</span>` : nothing}]</span>`
+  }
+  if (p.type === 'tuple') {
+    const comps = (p as { components: readonly AbiParameter[] }).components
+    return html`<span class="tuple">(${comps.map((cp, i) => html`${i ? ', ' : ''}${cp.name ? html`<span class="muted">${cp.name}</span> ` : nothing}${argView(cp, Array.isArray(v) ? v[i] : (v as any)?.[cp.name ?? ''], c)}`)})</span>`
+  }
+  const s = String(v)
+  if (p.type === 'address') {
+    if (eq(s, c.safe)) return html`<b data-tip=${s}>this Safe</b>`
+    return c.full ? html`<span class="addr"><span class="mono wrap">${s}</span>${copyButton(s)}</span>${c.labels[s.toLowerCase()] ? html` <span class="label">(${c.labels[s.toLowerCase()]})</span>` : nothing}` : addr(s, c.labels)
+  }
+  if (p.type === 'string') return html`<span class="mono wrap">${JSON.stringify(s)}</span>`
+  if (p.type.startsWith('bytes') && s.length > 66 && !c.full) return html`<span class="mono" data-tip=${s}>${short(s, 22)}</span> <span class="muted">${(s.length - 2) / 2} bytes</span>${copyButton(s, 'Copy bytes')}`
+  return html`<span class="mono wrap">${s}</span>`
+}
+/** Exact values for grouping: the Safe's own address as "self", so the same call on many Safes groups. */
+const valuesKey = (args: Step['args'], safe: string) =>
+  JSON.stringify(args.map(a => a.value), (_, v) => (typeof v === 'bigint' ? `${v}n` : typeof v === 'string' && eq(v, safe) ? 'self' : v))
+
+/** Every decoded field, for the technical view: exact values, where an ABI came from, and the bytes of anything not decoded. */
+function steps(list: Step[], tx: Tx, labels: Record<string, string>) {
+  const c: ArgCtx = { safe: tx.safe, labels, full: true }
+  return html`<ol class="steps">${list.map((s, n) => html`<li>
+    ${s.raw ? html`<b class="bad" data-tip=${SELECTOR_TIP}>Not decoded</b> <span class="muted">selector</span> <span class="mono">${s.raw.slice(0, 10)}</span>` : html`<span class="fn">${s.fn}</span>`}
+    <span class="muted">on</span> <b>${s.target === 'self' ? 'this Safe' : argView({ type: 'address' }, s.target, c)}</b>
     ${s.op === 1 ? html`<span class="bad"> DELEGATECALL</span>` : nothing}
     ${s.value ? html` <span class="muted">with</span> ${s.value.toString()} wei` : nothing}
-    ${s.args.length ? html`<div class="args">${s.args.map(([k, v]) => html`<div><span class="muted">${k}</span> ${argValue(v, labels)}</div>`)}</div>` : nothing}
-    ${s.raw ? html`<div class="mono small wrap">${s.raw}</div>` : nothing}
+    ${s.args.length ? html`<div class="args">${s.args.map(a => html`<div><span class="muted">${a.name}</span> <span class="muted small">${a.param.type}</span> ${argView(a.param, a.value, c)}</div>`)}</div>` : nothing}
+    ${s.from ? originView(s.from, `${tx.chainId}:${tx.safe}:${tx.nonce}:${n}`) : nothing}
+    ${s.raw ? html`<div class="small">${s.look ? html`<div class=${s.look.state === 'error' ? 'warn' : 'muted'}>${s.look.why}</div>` : nothing}<span class="muted">${(s.raw.length - 2) / 2} bytes</span>${copyButton(s.raw, 'Copy bytes')}<div class="mono wrap">${s.raw}</div></div>`
+      : s.from ? html`<div class="small muted">selector <span class="mono">${s.data.slice(0, 10)}</span>, ${(s.data.length - 2) / 2} bytes${copyButton(s.data, 'Copy bytes')}</div>` : nothing}
   </li>`)}</ol>`
 }
 
 /** What one Safe's transaction does, as exact steps: the detail behind each row. */
 const actionsView = (tx: Tx, labels: Record<string, string>) => html`<div class="actions-detail">
-  ${steps(describe(tx), labels)}
-  ${tx.operation === 1 ? html`<div class="muted small">Sent as delegatecall via <span data-tip=${tx.to}>MultiSend</span></div>` : nothing}
+  ${steps(stepsOf(tx), tx, labels)}
+  ${tx.operation === 1 ? html`<div class="muted small">The Safe delegates to ${argView({ type: 'address' }, tx.to, { safe: tx.safe, labels, full: true })}</div>` : nothing}
 </div>`
 
 const OWNER_FNS = ['swapOwner', 'addOwnerWithThreshold', 'removeOwner', 'changeThreshold']
@@ -1026,8 +1625,8 @@ function swapSigner(address: string, labels: Record<string, string>, side: 'out'
  * One line per call in the calldata: a verb and what it acts on. Owner calls skip encoding details such as prevOwner
  * and show the threshold only where they change it; `cur` carries the Safe's threshold through its steps.
  */
-function intent(s: Step, labels: Record<string, string>, cur: { t?: number }): { key: string; verb: unknown; view: unknown } {
-  const a = Object.fromEntries(s.args)
+function intent(s: Step, labels: Record<string, string>, cur: { t?: number; safe: string }): { key: string; verb: unknown; view: unknown } {
+  const a = Object.fromEntries(s.args.map(x => [x.name, String(x.value)]))
   const who = (x: string, cls: string) => html`<span class=${cls}>${addr(x, labels)}</span>`
   const threshold = (n: number) => { const was = cur.t; cur.t = n; return was === n ? '' : was === undefined ? `threshold ${n}` : `threshold ${was} → ${n}` }
   const note = (t: string) => (t ? html`<span class="muted aside">${t}</span>` : nothing)
@@ -1039,10 +1638,16 @@ function intent(s: Step, labels: Record<string, string>, cur: { t?: number }): {
     if (s.fn === 'changeThreshold') { const t = threshold(Number(a._threshold)) || `threshold ${a._threshold}`; return { key: `set ${t}`, verb: 'Set', view: t } }
   }
   const target = s.target === 'self' ? html`this Safe` : addr(s.target, labels)
+  const from = s.from && [s.from.called.address, s.from.called.match, s.from.impl?.address, s.from.impl?.match]
+  const key = JSON.stringify([s.target, s.fn, valuesKey(s.args, cur.safe), String(s.value), s.op, s.raw, from])
+  const value = s.value ? html` with ${s.value.toString()} wei` : nothing
+  if (s.raw) return { key, verb: html`<b class="bad" data-tip=${s.look ? `${s.look.why}. ${SELECTOR_TIP}` : SELECTOR_TIP}>${s.op === 1 ? 'Unknown delegatecall' : 'Unknown call'}</b>`,
+    view: html`<span class="muted">selector</span> <span class="mono">${s.raw.slice(0, 10)}</span> on ${target}${value}, <span class="muted">${(s.raw.length - 2) / 2} bytes</span>${copyButton(s.raw, 'Copy bytes')}` }
+  const c: ArgCtx = { safe: cur.safe, labels }
   return {
-    key: JSON.stringify([s.target, s.fn, s.args, String(s.value), s.op, s.raw]),
+    key,
     verb: s.op === 1 ? html`<b class="bad">Delegatecall</b>` : 'Call',
-    view: html`<span class="fn">${s.fn}</span>${s.args.length ? html`(${s.args.map(([k, v], i) => html`${i ? ', ' : ''}<span class="muted">${k}</span> ${argValue(v, labels)}`)})` : nothing} on ${target}${s.value ? html` with ${s.value.toString()} wei` : nothing}`,
+    view: html`<span class="fn">${s.fn}</span>${s.args.length || s.from ? html`(${s.args.map((x, i) => html`${i ? ', ' : ''}<span class="muted">${x.name}</span> ${argView(x.param, x.value, c)}`)})` : nothing} on ${target}${value}${s.from ? html` ${verifiedMark(s.from)}` : nothing}`,
   }
 }
 
@@ -1062,18 +1667,37 @@ const changesOwners = (tx: Tx) => describe(tx).some(s => s.target === 'self' && 
 
 /**
  * What the calldata does, one line per call, grouped by the Safes whose calls match; each row below opens to its exact
- * steps. Owner changes wait until every Safe is read, since which thresholds change depends on each Safe.
+ * steps. Show the encoded actions immediately. Current ownership adds before-and-after detail when each Safe answers.
  */
 function reviewView(items: Item[], labels: Record<string, string>) {
-  if (items.some(i => changesOwners(i.tx) && !i.failed && (!i.owners || i.threshold === undefined))) return html`<div class="change"><div class="small busy"><i class="spin"></i>Reading every Safe…</div></div>`
+  const readingOwners = items.some(i => changesOwners(i.tx) && !i.failed && (!i.owners || i.threshold === undefined))
+  const described = items.map(i => ({ i, list: stepsOf(i.tx) }))
+  // Each call to another contract not decoded yet is looked up where it may be: this browser's cache always, Sourcify for
+  // a Safe service batch, or once someone chose Load verified details. A render asks as often as it likes; nothing starts twice.
+  const open: Open[] = described.flatMap(({ i, list }) => list.flatMap(s => (s.look && s.look.state !== 'final' ? [{ chainId: i.tx.chainId, to: s.target as Address, data: s.data, look: s.look }] : [])))
+  for (const o of open) verified.want(o.chainId, o.to, o.data, mayLookUp(o.chainId, o.to))
   const groups = new Map<string, { items: Item[]; lines: { verb: unknown; view: unknown }[] }>()
-  for (const i of items) {
+  for (const { i, list } of described) {
     // An executed Safe's threshold is already the result, so its calls show the threshold they set.
-    const cur = { t: i.done ? undefined : i.threshold }, lines = describe(i.tx).map(s => intent(s, labels, cur)), key = lines.map(l => l.key).join('\n')
+    const cur = { t: i.done ? undefined : i.threshold, safe: i.tx.safe }, lines = list.map(s => intent(s, labels, cur)), key = lines.map(l => l.key).join('\n')
     const g = groups.get(key) ?? { items: [], lines }
     g.items.push(i); groups.set(key, g)
   }
-  return [...groups.values()].map(g => {
+  const idle = open.filter(o => o.look.state === 'idle' && !mayLookUp(o.chainId, o.to)), failed = open.filter(o => o.look.state === 'error')
+  const looking = open.some(o => o.look.state === 'loading' || (o.look.state === 'idle' && mayLookUp(o.chainId, o.to)))
+  const count = (xs: Open[]) => new Set(xs.map(o => lookKey(o.chainId, o.to))).size
+  const lookups = html`
+    ${idle.length ? html`<div class="row verify"><span class="grow small">${plural(idle.length, 'call')} to ${plural(count(idle), 'contract')} ${idle.length === 1 ? "isn't" : "aren't"} decoded yet.
+      Load verified details asks Sourcify for ${count(idle) === 1 ? "the contract's" : 'each contract\'s'} verified ABI: Sourcify learns the chain and contract address, never the calldata, signatures or this link.</span>
+      <button @click=${() => loadVerified(idle)}>Load verified details</button></div>` : nothing}
+    ${looking ? html`<div>${busyLine('Looking up verified contracts on Sourcify…')}</div>` : nothing}
+    ${failed.length ? html`<div class="row verify"><span class="grow small warn">Sourcify couldn't be asked about ${plural(count(failed), 'contract')}: ${failed[0].look.why}.</span>
+      <button class="ghost" @click=${() => loadVerified(failed)}>Try again</button></div>` : nothing}`
+  // Calls not decoded are flagged above everything: only their selector, target and bytes say what they do.
+  const underway = (s: Step, chainId: number) => s.look?.state === 'loading' || (s.look?.state === 'idle' && mayLookUp(chainId, s.target))
+  const undecoded = described.filter(({ i, list }) => list.some(s => s.raw && !underway(s, i.tx.chainId))).map(d => d.i)
+  const flag = undecoded.length ? html`<div class="small bad undecoded">${undecoded.length === items.length ? (items.length === 1 ? 'This Safe has' : 'Every Safe has') : `${plural(undecoded.length, 'Safe')} ${undecoded.length === 1 ? 'has' : 'have'}`} a call that isn't decoded: before signing, check its selector, target and bytes.</div>` : nothing
+  return [flag, lookups, readingOwners ? busyLine('Reading current owners and thresholds…') : nothing, ...[...groups.values()].map(g => {
     const kept = unchanged(g.items)
     return html`<div class="change">
       ${groups.size > 1 ? html`<div class="muted small">On ${plural(g.items.length, 'Safe')}: ${g.items.map(i => chainChip(i.tx.chainId))}</div>` : nothing}
@@ -1082,7 +1706,7 @@ function reviewView(items: Item[], labels: Record<string, string>) {
         <div class="swap-pair">${l.view}</div>` : html`<span class="verb">${l.verb}</span><span>${l.view}</span>`)}</div>
       ${kept.length ? html`<details><summary>${plural(kept.length, 'unchanged owner')}</summary><div class="kept">${kept.map(o => html`<span>${addr(getAddress(o), labels)}</span>`)}</div></details>` : nothing}
     </div>`
-  })
+  })]
 }
 
 /** The owners an owner change leaves in place, when every Safe in the group starts from the same list. */
@@ -1118,7 +1742,7 @@ function titleFor(items: Item[]): string {
     count('removeOwner') && `remove ${plural(count('removeOwner'), 'owner')}`, count('changeThreshold') && 'change the threshold',
   ].filter(Boolean) as string[]
   const calls = steps.filter(st => !(st.target === 'self' && OWNER_FNS.includes(st.fn)))
-  if (calls.length) parts.push(calls.length === 1 ? `call ${calls[0].fn}` : plural(calls.length, 'call'))
+  if (calls.length) parts.push(calls.length === 1 && !calls[0].raw ? `call ${calls[0].fn}` : plural(calls.length, 'call'))
   const t = parts.join(', ') || 'change'
   return `${t[0].toUpperCase()}${t.slice(1)} on ${plural(txs.length, 'Safe')}`
 }
@@ -1286,9 +1910,11 @@ function safeStage() {
   const n = selected().length, link = n ? proposersLink(selected()) : ''
   return html`<section class="card">
     ${safesBody()}
+    ${errorList()}
     ${footer(0, !n && S.looking.size ? waitButton('Searching every chain…')
       : html`<button class="primary" ?disabled=${!n} @click=${() => goTo(2)}>Continue${n ? ` with ${plural(n, 'Safe')}` : ''}</button>`)}
     ${n ? html`<a class="side-link" href=${link} @click=${(e: Event) => { e.preventDefault(); history.pushState({ proposers: true }, '', link); route() }}>Set proposers</a>` : nothing}
+    <label class="side-link file-link" data-tip="A batch saved as a file, signed or not">Open a batch file<input type="file" accept=".txt,text/plain" hidden @change=${openFile}></label>
   </section>`
 }
 
@@ -1314,11 +1940,37 @@ function copyProposersLink() {
   })
 }
 
+// How each way of collecting approvals reads: to the proposer choosing it, and to a signer opening its link.
+const SIGNING_TEXT: Record<Signing, { label: string; about: string; signer: string }> = {
+  service: { label: 'Safe service', signer: '',
+    about: "Signers sign without gas. Signatures go to each chain's Safe Transaction Service, where Safe{Wallet} shows them too." },
+  link: { label: 'Share by link',
+    about: 'Signers sign without gas, and anyone in the batch adds the signed links they get and passes them on. Nothing goes to the Safe service. Anyone holding the link and enough signatures can execute it, so share it only in trusted channels.',
+    signer: "Sign without gas: this page's address then holds your signature. Copy signed link and send it to anyone in the batch, and add the links they send you. Nothing goes to the Safe service. Anyone holding the link and enough signatures can execute it." },
+  onchain: { label: 'Approve on-chain',
+    about: "Each signer sends an approveHash transaction to each Safe and pays its gas. Approvals are public and stay on-chain, so anyone can count them. Nothing goes to the Safe service.",
+    signer: "Each approval is an approveHash transaction to that Safe, on its chain, and you pay its gas. It's public and stays on-chain, and the count is read from each Safe. Nothing goes to the Safe service." },
+}
+/** Chosen before Review builds anything, and changeable there: a change builds the Safes' transactions again. */
+function signingChoice() {
+  const set = (m: Signing) => {
+    if (S.d.signing === m) return
+    S.d.signing = m; S.errors = []; edited(); resume()
+    if (S.d.mode === 'replicate' && S.d.source && !S.lines) loadSource()
+  }
+  return html`<div class="signing">
+    <div class="row"><span class="grow">Collect approvals</span><span class="segs">${SIGNINGS.map(m =>
+      html`<button class=${S.d.signing === m ? 'seg on' : 'seg'} aria-pressed=${S.d.signing === m} @click=${() => set(m)}>${SIGNING_TEXT[m].label}</button>`)}</span></div>
+    <div class="muted small">${SIGNING_TEXT[S.d.signing].about}</div>
+  </div>`
+}
+
 function changeStage() {
   const mode = (m: Draft['mode'], label: string) => html`<button class=${S.d.mode === m ? 'seg on' : 'seg'} aria-pressed=${S.d.mode === m} @click=${() => { S.d.mode = m; edited() }}>${label}</button>`
   return html`<section class="card">
     <div class="row"><span class="segs">${mode('owners', 'Owners')}${mode('replicate', 'Other transaction')}</span></div>
     ${S.d.mode === 'owners' ? ownersEditor() : replicateEditor()}
+    ${signingChoice()}
     ${errorList()}
     ${footer(1, S.d.mode === 'replicate' && S.loadingSource ? waitButton('Loading the transaction…')
       : html`<button class="primary" ?disabled=${S.d.mode === 'replicate' && !S.lines} @click=${() => goTo(3)}>Review ${plural(selected().length, 'Safe')}</button>`)}
@@ -1326,11 +1978,11 @@ function changeStage() {
 }
 
 /** A queued transaction as the Safe would run it. */
-const queuedTx = (p: Prep, q: Queued) => ({ safe: p.safe, to: q.to ?? p.safe, value: q.value ?? '0', data: q.data ?? '0x', operation: (q.operation === 1 ? 1 : 0) as 0 | 1 })
+const queuedTx = (p: Prep, q: Queued) => ({ chainId: p.chainId, safe: p.safe, to: q.to ?? p.safe, value: q.value ?? '0', data: q.data ?? '0x', operation: (q.operation === 1 ? 1 : 0) as 0 | 1 })
 /** "swap 3 owners", "transfer", "3 calls": what a queued transaction does, in the review's own words. */
 function queuedText(p: Prep, q: Queued): string {
   if (!q.to) return 'a transaction'
-  const tx = queuedTx(p, q), ops = ownerOps(tx), calls = describe(tx)
+  const tx = queuedTx(p, q), ops = ownerOps(tx), calls = stepsOf(tx)
   if (eq(tx.to, p.safe) && tx.data === '0x' && !BigInt(tx.value)) return 'rejection' // what Safe{Wallet} queues to cancel a nonce
   return ops ? changeText(ops, p.state?.threshold) || 'no change' : calls.length === 1 ? calls[0].fn : plural(calls.length, 'call')
 }
@@ -1390,7 +2042,7 @@ function reviewStage() {
   const ready = by('ready'), synced = by('synced'), attention = by('attention'), loading = by('loading')
   const labels = Object.fromEntries(Object.entries(S.names).map(([n, a]) => [a.toLowerCase(), n]))
   const items: Item[] = ready.map(p => ({ tx: p.tx!, owners: p.state?.owners, threshold: p.state?.threshold }))
-  const except = exceptions(items), flagged = S.prepared.filter(queuedAhead)
+  const except = exceptions(items), flagged = S.prepared.filter(queuedAhead), viaService = S.d.signing === 'service'
   return html`<section class="card">
     ${!S.prepared.length ? html`<div class="muted">${S.preparing || S.looking.size ? 'Checking every Safe…' : ''}</div>` : html`
     <div class="summary">
@@ -1400,6 +2052,7 @@ function reviewStage() {
       ${loading.length ? html`<span class="muted">${loading.length} checking…</span>` : nothing}
     </div>
     ${ready.length ? reviewView(items, labels) : nothing}
+    ${!viaService && ready.length ? html`<div class="small warn">Each Safe's on-chain nonce is used. Without the Safe service, nothing queued there or elsewhere is checked: a transaction already at the same nonce competes with this one, so agree on nonces with the other owners.</div>` : nothing}
     ${flagged.length > 1 ? queueBar(flagged) : nothing}
     <div class="scroll"><table class="list"><tbody>${S.prepared.map((p, i) => {
       const k = prepKind(p), notes = p.notes
@@ -1412,6 +2065,7 @@ function reviewStage() {
         <td>${safeAddr(p.chainId, p.safe, labels)}</td>
         <td class="grow-cell small">
           ${queuedAhead(p) ? html`${nonceSelect(p)}${queueView(p)}` : nothing}
+          ${!viaService && p.tx && !p.error ? html`<span class="muted mono" data-tip="The Safe's nonce on-chain now">nonce ${p.tx.nonce}</span>` : nothing}
           ${p.error ? html`<span class="bad">${p.error}</span> <button class="ghost retry" aria-label="Try again" @click=${(e: Event) => { e.stopPropagation(); retryPrepare(i) }}>↻</button>` : nothing}
           ${p.same ? html`<span class="muted">already queued; its signatures count</span>` : nothing}
           ${only ? html`<span>${only}</span>` : nothing}
@@ -1424,12 +2078,16 @@ function reviewStage() {
         ${actionsView(p.tx!, labels)}
       </td></tr>` : nothing}`
     })}</tbody></table></div>
-    ${S.link ? html`<input readonly class="mono small" aria-label="Signing link" .value=${live(S.link)} @focus=${(e: any) => e.target.select()}>` : nothing}`}
+    `}
+    ${signingChoice()}
+    ${S.link ? html`<input readonly class="mono small" aria-label="Signing link" .value=${live(S.link)} @focus=${(e: any) => e.target.select()}>` : nothing}
     ${errorList()}
     ${footer(2, html`
-      ${S.link ? html`<a class="button" href=${S.link} data-tip="Open the link here to sign it, or propose it, so it shows up in Safe{Wallet}">Propose now</a>` : nothing}
+      ${S.link ? viaService ? html`<a class="button" href=${S.link} data-tip="Open the link here to sign it, or propose it, so it shows up in Safe{Wallet}">Propose now</a>`
+        : html`<a class="button" href=${S.link} data-tip="Open the link here">${S.d.signing === 'onchain' ? 'Approve now' : 'Sign now'}</a>` : nothing}
       ${S.preparing || loading.length ? waitButton(S.prepared.length ? `Building ${S.prepared.length - loading.length} of ${S.prepared.length}…` : 'Reading every Safe…')
-      : html`<button class=${S.copied === 'failed' ? 'bad-btn' : 'primary'} @click=${copyLink} ?disabled=${!ready.length}>${S.copied === 'yes' ? 'Copied ✓' : S.copied === 'failed' ? 'Copy failed' : 'Copy signing link'}</button>`}`)}
+      : html`<button class="ghost" @click=${saveBatchFile} ?disabled=${!ready.length} data-tip="The batch as a file, for a link too long to send: it opens in Safe Sync">Save batch file</button>
+        <button class=${S.copied === 'failed' ? 'bad-btn' : 'primary'} @click=${copyLink} ?disabled=${!ready.length}>${S.copied === 'yes' ? 'Copied ✓' : S.copied === 'failed' ? 'Copy failed' : 'Copy signing link'}</button>`}`)}
   </section>`
 }
 
@@ -1454,9 +2112,12 @@ function icon(r: Row, st: ReturnType<typeof status>) {
   if (S.account && !isOwner(r, S.account) && S.delegations[`${S.account}:${r.tx.chainId}`] && !S.delegations[`${S.account}:${r.tx.chainId}`].data) return mark('load', 'Checking whether you can propose this…')
   if (!S.account) return mark('todo quiet', 'Connect a wallet to see what you can do here')
   if (r.proposing || (mine(r) && r.sigs[S.account.toLowerCase()].uploading)) return mark('pending', 'Uploading to the Safe service…')
-  if (mine(r)) return r.svc === 'ok' && !r.sigs[S.account.toLowerCase()].posted ? mark('pending', 'Signed, not in the Safe service yet') : mark('done', 'You signed this', '✓')
+  if (approving(r)) return r.unconfirmed?.[S.account.toLowerCase()] ? mark('pending failed', `Approval sent, not confirmed: ${r.unconfirmed[S.account.toLowerCase()]}`)
+    : mark('pending', 'Approval sent: waiting for the chain to confirm it')
+  if (mine(r)) return r.svc === 'ok' && !r.sigs[S.account.toLowerCase()].posted ? mark('pending', 'Signed, not in the Safe service yet')
+    : mark('done', r.mode === 'onchain' ? 'You approved this on-chain' : r.mode === 'link' ? 'You signed this: send it with Copy signed link' : 'You signed this', '✓')
   if (proposedByMe(r)) return mark('done', 'You proposed this', '✓')
-  if (canSign(r)) return mark('todo', 'Needs your signature')
+  if (canSign(r)) return mark('todo', r.mode === 'onchain' ? 'Needs your approval' : 'Needs your signature')
   if (canPropose(r)) return mark('todo', 'Not proposed yet: you can, as a proposer')
   return mark('idle', 'Nothing for you to do', '–')
 }
@@ -1468,7 +2129,7 @@ const queueLink = (tx: { chainId: number; safe: string }) => { const s = chainOf
  * Opens the Safe's queue, where there is one.
  */
 function sigCount(r: Row, st: ReturnType<typeof status>) {
-  const n = validSigs(r).length, t = r.threshold!, queue = queueLink(r.tx)
+  const n = validSigs(r).length, t = r.threshold!, queue = r.mode === 'service' && queueLink(r.tx)
   const cls = n === 0 && r.proposed ? 'count proposed' : 'count', style = `--t: ${t}`
   const body = html`${st.text}<span class="dashes" aria-hidden="true">${Array.from({ length: t }, (_, i) => html`<i class=${i < n ? 'on' : ''}></i>`)}</span>`
   return queue
@@ -1481,25 +2142,46 @@ function sigCount(r: Row, st: ReturnType<typeof status>) {
 function readyCell(r: Row, st: ReturnType<typeof status>) {
   if (S.execQueue.includes(r)) return html`<i class="small muted">queued</i>`
   if (!S.account) return html`<span class="good">${st.text}</span>`
-  const g = gasFor(r), sym = chainOf(r.tx.chainId)?.symbol ?? 'ETH'
-  const amount = (v: bigint) => { const n = Number(formatEther(v)); return n < 1e-6 ? '0' : n.toLocaleString('en-US', { maximumSignificantDigits: 2 }) }
+  const g = gasOf(r), sym = chainOf(r.tx.chainId)?.symbol ?? 'ETH'
   return html`<button class="exec" ?disabled=${g.checking || g.low || S.signing} data-tip=${g.checking ? 'Checking gas…' : nothing}
     @click=${(e: Event) => { e.stopPropagation(); queueExecutions([r]) }}>Execute</button>${g.low ? html`<i class="small muted aside"
     data-tip=${g.need !== undefined ? `Needs about ${amount(g.need)} ${sym} for gas` : `Not enough ${sym} for gas`}>${amount(g.have ?? 0n)} ${sym}</i>` : nothing}`
 }
 
 function progressView() {
-  // An owner's work is signing; a proposer's is proposing what nobody has proposed yet.
-  const signs = S.account ? S.rows.filter(r => mine(r) || canSign(r)) : []
+  // An owner's work is signing (or approving on-chain: sent counts as done, the chain confirms it); a proposer's is
+  // proposing what nobody has proposed yet.
+  const mode = S.batch ? signingOf(S.batch) : 'service', onchain = mode === 'onchain'
+  const [sign, signedWord, signing] = onchain ? ['approve', 'approved', 'Approving'] : ['sign', 'signed', 'Signing']
+  const isDone = (r: Row) => mine(r) || approving(r)
+  const signs = S.account ? S.rows.filter(r => isDone(r) || canSign(r)) : []
   const proposals = S.account ? S.rows.filter(r => proposedByMe(r) || canPropose(r)) : []
   const yours = [...signs, ...proposals]
-  const signed = signs.filter(mine).length, proposed = proposals.filter(proposedByMe).length
+  const signed = signs.filter(isDone).length, proposed = proposals.filter(proposedByMe).length
   const done = signed + proposed, remaining = yours.length - done
   const both = signs.length > 0 && proposals.length > 0
-  const action = [signs.length - signed && `sign ${signs.length - signed}`, proposals.length - proposed && `propose ${proposals.length - proposed}`].filter(Boolean).join(', ').replace(/^./, c => c.toUpperCase())
-  const progress = [signs.length && `signed ${signed} of ${signs.length}`, proposals.length && `proposed ${proposed} of ${proposals.length}`].filter(Boolean).join(', ')
-  const working = both ? 'Signing and proposing' : proposals.length ? 'Proposing' : 'Signing'
-  const finished = both ? `Signed ${signs.length}, proposed ${proposals.length}` : `${proposals.length ? 'Proposed' : 'Signed'} all ${yours.length}`
+  const action = [signs.length - signed && `${sign} ${signs.length - signed}`, proposals.length - proposed && `propose ${proposals.length - proposed}`].filter(Boolean).join(', ').replace(/^./, c => c.toUpperCase())
+  const progress = [signs.length && `${signedWord} ${signed} of ${signs.length}`, proposals.length && `proposed ${proposed} of ${proposals.length}`].filter(Boolean).join(', ')
+  const working = both ? 'Signing and proposing' : proposals.length ? 'Proposing' : signing
+  const finished = both ? `Signed ${signs.length}, proposed ${proposals.length}` : `${proposals.length ? 'Proposed' : signedWord.replace(/^./, c => c.toUpperCase())} all ${yours.length}`
+  const confirming = S.rows.filter(approving).length
+  // A link batch: this page's address holds every signature known here, and so does Copy signed link; links and files
+  // from anyone are added below. All of it works without a wallet: every participant can gather and pass them on.
+  const held = mode === 'link' ? S.rows.reduce((n, r) => n + Object.keys(r.sigs).length, 0) : 0
+  const pendingSigs = mode === 'link' ? S.rows.filter(r => !r.owners).reduce((n, r) => n + Object.keys(r.sigs).length, 0) : 0
+  const unsaved = S.rows.some(r => r.unsaved && Object.keys(r.sigs).length)
+  const behind = S.bar === 'behind'
+  const share = mode === 'link' && S.urlReady && (held || behind) && !S.signing ? html`<div class="row share">
+      <span class="grow small">
+        ${plural(held, 'signature')} known here${pendingSigs ? html`, <span class="warn">${pendingSigs} waiting for an owner check</span>` : nothing}.
+        ${behind ? html`<b class="bad">The address bar can't hold ${held ? 'them' : 'this batch'}:</b> share them with Save signed batch${unsaved || !storageOk || !location.hash ? ', and open that file again after a reload' : ''}.`
+          : "This page's address holds them all: copy it, or send it on."}
+        ${unsaved ? html`<span class="warn">This browser won't keep them.</span>` : nothing}
+      </span>
+      ${behind ? nothing : html`<button class=${remaining ? '' : 'primary'} data-tip="This page's link, with every signature known here: send it to anyone in the batch" @click=${() => copySigned()}>Copy signed link</button>`}
+      <button class=${behind ? 'primary' : 'ghost'} data-tip="One file with the batch and every signature here, for a link too long to send: it opens in Safe Sync, or adds to the same batch" @click=${saveSigned}>Save signed batch</button>
+      <button class="ghost" data-tip="The signatures alone, to paste into the same batch" @click=${() => copySigned(true)}>Copy signatures</button>
+    </div>` : nothing
   const involved = !!S.account && S.rows.some(r => isOwner(r, S.account) || isDelegate(r, S.account!))
   const reading = S.rows.filter(loadingRow).length, read = S.rows.length - reading
   const lookingUp = S.account && S.rows.some(r => { const lookup = S.delegations[`${S.account}:${r.tx.chainId}`]; return lookup && !lookup.data })
@@ -1507,7 +2189,7 @@ function progressView() {
   // Nothing found for you yet, and still reading: too early to say there's nothing, so the card shows the reading line alone.
   const undecided = !yours.length && !!waitText
   const queueable = S.rows.filter(r => executable(r) && r !== S.current && !S.execQueue.includes(r))
-  const checkingGas = S.rows.some(r => status(r).kind === 'ready' && S.account && gasFor(r).checking)
+  const checkingGas = S.rows.some(r => status(r).kind === 'ready' && S.account && gasOf(r).checking)
   const executed = S.rows.filter(r => status(r).kind === 'executed').length
   const busy = S.signing || S.executing || S.waiting
   const pending = (r: Row) => (r.svc === 'ok' ? unshared(r) : [])
@@ -1521,22 +2203,32 @@ function progressView() {
   : S.signing ? html`<div class="row"><b class="grow">${working} ${Math.min(done + 1, yours.length)} of ${yours.length}</b><button @click=${() => stop()}>Pause</button></div>
       ${bar}
       ${cur ? html`<div class="current">
-        <div class="spaced"><b>${chainName(cur.tx.chainId)}</b>${addr(cur.tx.safe)}<span class="muted">${cur.phase ?? ''}</span></div>
+        <div class="spaced"><b>${chainName(cur.tx.chainId)}</b>${addr(cur.tx.safe)}<span class="muted">nonce ${cur.tx.nonce}</span><span class="muted">${cur.phase ?? ''}</span></div>
         <div class="hashes"><span class="muted">safeTxHash</span><span class="mono">${cur.hash}</span></div>
+        ${cur.mode === 'onchain' ? html`
+        <div class="hashes"><span class="muted">transaction</span><span>approveHash(safeTxHash) on this Safe, from your account${cur.approveCost !== undefined ? `: about ${amount(cur.approveCost)} ${chainOf(cur.tx.chainId)?.symbol ?? 'ETH'} in gas` : ''}. It's public and stays on-chain.</span></div>
+        <div class="hashes"><span class="muted">what it approves</span>${steps(stepsOf(cur.tx), cur.tx, S.batch?.labels ?? {})}</div>` : html`
         <div class="hashes"><span class="muted">domain hash</span><span class="mono">${domainHash(cur.tx)}</span></div>
-        <div class="hashes"><span class="muted">message hash</span><span class="mono">${messageHash(cur.tx)}</span></div>
+        <div class="hashes"><span class="muted">message hash</span><span class="mono">${messageHash(cur.tx)}</span></div>`}
       </div>` : nothing}`
   : remaining ? html`<div class="row">
       <span class="grow">${progress.replace(/^./, c => c.toUpperCase())}</span>
-      <button class="primary" @click=${signAll} ?disabled=${busy}>${S.waiting ? 'Waiting for wallet…' : action}</button>
+      <button class="primary" @click=${onchain ? approveAll : signAll} ?disabled=${busy}>${S.waiting ? 'Waiting for wallet…' : action}</button>
     </div>${bar}`
   : yours.length ? html`<div class="row">
-      <span class="done-msg grow">✓ ${finished}${uploading && !notUploaded ? html` <span class="muted small">uploading…</span>` : nothing}</span>
+      <span class="done-msg grow">✓ ${finished}${(uploading && !notUploaded) || confirming ? html` <span class="muted small">${confirming ? 'confirming…' : 'uploading…'}</span>` : nothing}</span>
       ${notUploaded ? html`<button @click=${refresh}>Retry upload (${notUploaded})</button>` : nothing}
       ${manual.length ? html`<button @click=${() => copy(exportSigs())}>Copy signatures for ${manual.map(r => chainChip(r.tx.chainId))}</button>` : nothing}
     </div>${bar}`
   : undecided ? nothing
-  : html`<div class="muted">${involved ? 'Nothing left for you to sign' : 'Not an owner of these Safes'}</div>`}
+  : html`<div class="muted">${involved ? `Nothing left for you to ${sign}` : 'Not an owner of these Safes'}</div>`}
+  ${share}
+  ${mode === 'link' && (S.merging || noteText()) ? html`<div class="small merge-note">${S.merging ? busyLine('Adding signatures…') : noteText()}</div>` : nothing}
+  ${mode === 'link' ? html`<div class="row">
+    <textarea class="grow mono small" rows="1" aria-label="Paste signed links" placeholder="Add signed links: paste one or several from anyone in the batch" .value=${live(S.pasted)} @input=${(e: any) => { S.pasted = e.target.value; update() }}></textarea>
+    <button @click=${pasteSigned} ?disabled=${!S.pasted.trim()}>Add</button>
+    <label class="button ghost" data-tip="A signed batch file someone saved">Add file<input type="file" accept=".txt,text/plain" hidden @change=${addFile}></label>
+  </div>` : nothing}
   <div class="row small">
     <div class="grow stack">
       ${waitText ? busyLine(waitText) : nothing}
@@ -1552,16 +2244,17 @@ function progressView() {
 
 function batchView() {
   if (S.loadError) return html`<section class="card"><div class="errors">${S.loadError}</div><button @click=${() => { location.hash = ''; S.mode = 'compose'; update() }}>New batch</button></section>`
-  const b = S.batch!
+  const b = S.batch!, mode = signingOf(b), app = mode === 'service'
   const items: Item[] = S.rows.map(r => ({ tx: r.tx, owners: r.owners, threshold: r.threshold, done: status(r).kind === 'executed', failed: r.chainNonce === undefined && !!r.error }))
   const except = exceptions(items)
   return html`
   <section class="card">
     <div class="row">
       <span class="grow muted">${b.title}</span>
-      <span class="fingerprint" tabindex="0" data-tip="Fingerprint of every transaction in this link. Confirm it with whoever sent it.">${S.id}</span>
+      <span class="fingerprint" tabindex="0" data-tip=${`Fingerprint of every transaction in this link${app ? '' : ', and how it collects approvals'}. Confirm it with whoever sent it.`}>${S.id}</span>
       <button class="ghost" @click=${edit}>Edit</button>
     </div>
+    ${app ? nothing : html`<div class="small signing-note"><b>${SIGNING_TEXT[mode].label}.</b> ${SIGNING_TEXT[mode].signer}</div>`}
     ${reviewView(items, b.labels)}
   </section>
 
@@ -1570,7 +2263,7 @@ function batchView() {
   <section class="card">
     <div class="scroll"><table class="list"><tbody>${S.rows.map(r => {
       const st = status(r)
-      const link = safeLink(r.tx, r.proposed ? r.hash : undefined)
+      const link = safeLink(r.tx, r.proposed ? r.hash : undefined, app)
       // While a Safe is being read, its count and conflicts may be about to change, so they wait (its mark spins).
       const reading = loadingRow(r) && r !== S.current
       const conflict = !reading && r.others.some(o => !o.isExecuted) && needsWork(r)
@@ -1579,11 +2272,13 @@ function batchView() {
       return html`<tr class=${`click ${r === S.current ? 'active' : ''} ${st.kind === 'executed' ? 'done' : ''}`} @click=${toggle}>
         <td class="ico-cell">${icon(r, st)}</td>
         <td>${chainChip(r.tx.chainId)}</td>
-        <td>${safeAddr(r.tx.chainId, r.tx.safe, b.labels)}</td>
+        <td>${safeAddr(r.tx.chainId, r.tx.safe, b.labels, app)}</td>
         <td class="grow-cell">
-          ${reading ? nothing : r === S.current && r.phase ? html`<i class="small">${r.phase}…</i>` : st.kind === 'collecting' ? sigCount(r, st) : st.kind === 'ready' ? readyCell(r, st)
-          : st.kind === 'executed' ? nothing : r.execHash ? html`<i class="small muted">${st.text}</i>` : html`<span class=${KIND_CLASS[st.kind]}>${st.text}</span>`}
+          ${reading && st.kind !== 'unknown' ? nothing : r === S.current && r.phase ? html`<i class="small">${r.phase}…</i>` : st.kind === 'collecting' ? sigCount(r, st) : st.kind === 'ready' ? readyCell(r, st)
+          : st.kind === 'executed' ? nothing : r.execHash ? html`<i class="small muted">${st.text}</i>` : html`<span class=${KIND_CLASS[st.kind]} data-tip=${st.detail ?? nothing}>${st.text}</span>`}
           ${conflict ? html`<span class="small warn aside" role="img" aria-label=${conflictText} data-tip=${conflictText}>⚠</span>` : nothing}
+          ${S.account && r.unconfirmed?.[S.account.toLowerCase()] ? html`<div class="small"><span class="warn">Your approval isn't confirmed: ${r.unconfirmed[S.account.toLowerCase()]}.</span>
+            Refresh looks again. <button class="ghost" data-tip="Only if your wallet shows the approval was dropped or replaced: approving again costs gas again" @click=${(e: Event) => { e.stopPropagation(); letGo(r) }}>It was dropped: approve again</button></div>` : nothing}
           ${except(S.rows.indexOf(r)) ? html`<div class="small">${except(S.rows.indexOf(r))}</div>` : nothing}
         </td>
         <td class="row-actions">
@@ -1593,24 +2288,26 @@ function batchView() {
         </td>
       </tr>
       ${r.open ? html`<tr class="details"><td></td><td colspan="4">
-        <div class="actions-detail">${steps(describe(r.tx), b.labels)}</div>
+        <div class="actions-detail">${steps(stepsOf(r.tx), r.tx, b.labels)}</div>
         <div class="kv">
+          <span>network</span><span>${chainName(r.tx.chainId)} <span class="muted">(chain ${r.tx.chainId})</span></span>
+          <span>Safe</span>${copyable(r.tx.safe, 'Copy address')}
           <span>nonce</span><span><span class="mono">${r.tx.nonce}</span>${conflict ? html` <span class="warn">Another transaction is queued at this nonce</span>` : nothing}</span>
           <span>to</span>${copyable(r.tx.to, 'Copy address')}
-          <span>value</span><span class="mono">${r.tx.value}</span>
+          <span>value</span><span class="mono">${r.tx.value} wei</span>
           <span>operation</span><span>${r.tx.operation === 1 ? 'DELEGATECALL (1)' : 'CALL (0)'}</span>
-          <span>data</span><span><span class="mono wrap">${r.tx.data}</span>${copyButton(r.tx.data, 'Copy data')} <a class="nowrap" href=${`https://safe.eth.sh/calldata-decoder?calldata=${encodeURIComponent(r.tx.data)}`} target="_blank" rel="noopener noreferrer" title="Decode in ETH.sh">View on ETH.sh ↗</a></span>
+          <span>data</span><span><span class="mono wrap">${r.tx.data}</span>${copyButton(r.tx.data, 'Copy data')}${app ? html` <a class="nowrap" href=${`https://safe.eth.sh/calldata-decoder?calldata=${encodeURIComponent(r.tx.data)}`} target="_blank" rel="noopener noreferrer" title="Decode in ETH.sh">View on ETH.sh ↗</a>` : nothing}</span>
           <span>gas and refund</span><span class="fields">${[['safeTxGas', '0'], ['baseGas', '0'], ['gasPrice', '0'], ['gasToken', ZERO], ['refundReceiver', ZERO]].map(([k, v]) =>
             html`<span><span class="muted">${k}</span> <span class="mono" data-tip=${v.length > 12 ? v : nothing}>${short(v)}</span></span>`)}</span>
           <span>safeTxHash</span>${copyable(r.hash, 'Copy safeTxHash')}
           <span>domain hash</span>${copyable(domainHash(r.tx), 'Copy domain hash')}
           <span>message hash</span>${copyable(messageHash(r.tx), 'Copy message hash')}
-          <span>signed by</span><span>${validSigs(r).map(x => html`<div>${addr(x.owner)}${r.svc === 'ok' && !x.posted ? html` <span class="warn">not uploaded</span>` : nothing}</div>`)}</span>
+          <span>${mode === 'onchain' ? 'approved by' : 'signed by'}</span><span>${validSigs(r).map(x => html`<div>${addr(x.owner)}${r.svc === 'ok' && !x.posted ? html` <span class="warn">not uploaded</span>` : nothing}</div>`)}</span>
           ${r.svc === 'none' && needsWork(r) ? html`<span>add signatures</span><span class="row">
             <textarea class="grow mono small" rows="1" aria-label="Paste signatures" placeholder="Signatures copied from another signer" .value=${live(S.pasted)} @input=${(e: any) => { S.pasted = e.target.value; update() }}></textarea>
             <button @click=${importSigs} ?disabled=${!S.pasted.trim()}>Add</button>
           </span>` : nothing}
-          ${link ? html`<span>open in</span><span><a href=${link} target="_blank" rel="noopener">${chainOf(r.tx.chainId)?.service ? 'Safe{Wallet}' : 'explorer'}</a>${r.execHash ? html`<a class="aside" href=${`${chainOf(r.tx.chainId)?.explorer}/tx/${r.execHash}`} target="_blank" rel="noopener">execution</a>` : nothing}</span>` : nothing}
+          ${link ? html`<span>open in</span><span><a href=${link} target="_blank" rel="noopener">${app && chainOf(r.tx.chainId)?.service ? 'Safe{Wallet}' : 'explorer'}</a>${r.execHash ? html`<a class="aside" href=${`${chainOf(r.tx.chainId)?.explorer}/tx/${r.execHash}`} target="_blank" rel="noopener">execution</a>` : nothing}</span>` : nothing}
         </div>
       </td></tr>` : nothing}`
     })}</tbody></table></div>
@@ -1786,9 +2483,14 @@ function view(): TemplateResult {
 
 function route() {
   const h = location.hash.slice(1)
+  const file = !h && typeof history.state?.file === 'string' ? history.state.file : undefined
+  if (file && file === activeFile && S.mode === 'batch') return update()
+  if (file && filePages.has(file)) return void openBatch(filePages.get(file)!)
+  activeFile = undefined
+  if (S.mode === 'batch') { opened++; stop() } // whatever was running for the batch shown stops with it
   if (h.startsWith('proposers')) return void openProposers(h)
   if (h) return void openBatch(h)
-  S.mode = 'compose'; S.errors = []
+  S.mode = 'compose'; S.errors = file ? ['Open your saved batch file again to resume.'] : []
   S.stage = ([1, 2, 3].includes(history.state?.stage) ? history.state.stage : 1) as Stage
   update()
   Promise.all([S.found.length ? null : lookupAll(), S.d.mode === 'replicate' && S.d.source && !S.lines ? loadSource() : null]).then(resume)

@@ -1,0 +1,573 @@
+// The app itself, built from src and driven in headless Chrome, through the same entry points people use: compose a
+// batch, open its link, sign or approve, paste links back, execute. Each person has a browser context of their own.
+// On the simple sandbox (a 2-of-2 Safe on three local chains, one made 3-of-3); the mock Safe service logs every request,
+// and the link and on-chain batches must send none. Needs anvil, and CHROME set to a Chrome or Chromium binary.
+import { afterAll, beforeAll, expect, test } from 'bun:test'
+import { createWalletClient, encodeFunctionData, getAddress, http, parseAbi, publicActions, type Address, type Hex } from 'viem'
+import { build } from '../scripts/build'
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { batchId, decodeBatch, encodeBatch, execData, normalizeSig, packMultiSend, parseActions, prepareTarget, readSafe, safeTxHash, short, walletTypedData, type Batch, type Tx } from '../src/safe'
+import { approveData, fileText } from '../src/sharing'
+import { startChrome, type Page } from './chrome'
+import { ACCOUNTS, SIMPLE_CHAIN_IDS, startSandbox, type Sandbox } from './sandbox'
+
+type Account = (typeof ACCOUNTS)[number]
+const [A0, A1, , , A4, , EXECUTOR] = ACCOUNTS
+const [ONE, TWO, THREE] = SIMPLE_CHAIN_IDS
+const enabled = !!Bun.which('anvil') && !!process.env.CHROME && (await Bun.file(process.env.CHROME).exists())
+
+let sb: Sandbox, chrome: Awaited<ReturnType<typeof startChrome>>, server: ReturnType<typeof Bun.serve>, app: string
+const wallet = (a: Account, chainId: number) => createWalletClient({ account: a, transport: http(sb.rpc[chainId]) }).extend(publicActions)
+const anvil = (chainId: number, method: string, params: unknown[] = []) => wallet(A0, chainId).request({ method: method as any, params: params as any })
+const build3 = async (chainIds: number[], actions: string) => (await Promise.all(chainIds.map(chainId => prepareTarget({ chainId, safe: sb.team }, parseActions(actions).actions, {}))))
+  .map(p => { if (p.error || !p.tx) throw new Error(p.error ?? p.skip); return p.tx })
+
+beforeAll(async () => {
+  if (!enabled) return
+  sb = await startSandbox({ simple: true, rps: 1000 })
+  // The third chain's Safe becomes 3-of-3, so two signatures don't execute it.
+  const [third] = await build3([THREE], `add ${A4.address}\nthreshold 3`)
+  const sigs = await Promise.all([A0, A1].map(async o => {
+    const p = JSON.parse(walletTypedData(third)); delete p.types.EIP712Domain
+    return { owner: o.address, sig: normalizeSig(await o.signTypedData(p)) }
+  }))
+  const w = wallet(EXECUTOR, THREE)
+  await w.waitForTransactionReceipt({ hash: await w.sendTransaction({ to: third.safe, data: execData(third, sigs, 2), chain: null }) })
+  // The app as `bun run sandbox` serves it: the page with the sandbox wallet, whose box picks the account.
+  const html = await build(), cfg = {
+    runId: String(Date.now()), rpcs: sb.rpc, settings: sb.settings, walletOnly: false, fast: true, link: '',
+    accounts: ACCOUNTS.map(a => ({ address: a.address, label: a.address })),
+    draft: { mode: 'owners', source: '', excluded: [], nonces: {}, ...sb.draft, signing: 'link' },
+  }
+  const boot = `window.__SANDBOX__=${JSON.stringify(cfg)};\n${await Bun.file(new URL('sandbox-wallet.js', import.meta.url)).text()}`
+  server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response(html.replace('<head>', () => `<head><script>${boot}</script>`), { headers: { 'content-type': 'text/html' } }) })
+  app = `http://127.0.0.1:${server.port}/`
+  chrome = await startChrome(process.env.CHROME!)
+}, 120_000)
+afterAll(() => { chrome?.stop(); server?.stop(true); sb?.stop() })
+
+/** Picks the sandbox wallet's account and connects it (after a reload, the app may reconnect the wallet by itself). */
+async function connect(p: Page, a: Account) {
+  await p.js(`const s = document.querySelector('html > div select'); s.value = ${JSON.stringify(a.address)}; s.dispatchEvent(new Event('change'))`)
+  await p.until(`document.querySelector('header .account') || ${p.button('Connect wallet')}`, 'Connect wallet')
+  if (!(await p.js(`return !!document.querySelector('header .account')`))) await p.click('Connect wallet')
+  await p.until(`document.querySelector('header .account')?.textContent.toLowerCase().includes(${JSON.stringify(a.address.slice(0, 6).toLowerCase())})`, `the wallet as ${a.address}`)
+}
+/** Makes this page's `method` requests (every one, without) to `rpc` fail, as a flaky RPC's would, until undone. */
+async function failRpc(p: Page, rpc: string, method?: string) {
+  let failing = true
+  p.on('Fetch.requestPaused', ({ requestId, request }) => failing && (!method || request.postData?.includes(`"${method}"`))
+    ? p.cdp('Fetch.failRequest', { requestId, errorReason: 'Failed' }) : p.cdp('Fetch.continueRequest', { requestId }))
+  await p.cdp('Fetch.enable', { patterns: [{ urlPattern: `${rpc}*` }] })
+  return async () => { failing = false; await p.cdp('Fetch.disable') }
+}
+/** Holds this page's requests to `rpc` until `release` is called; `held` counts them. */
+async function holdRpc(p: Page, rpc: string) {
+  const paused: string[] = []
+  let holding = true
+  p.on('Fetch.requestPaused', ({ requestId }) => (holding ? paused.push(requestId) : p.cdp('Fetch.continueRequest', { requestId })))
+  await p.cdp('Fetch.enable', { patterns: [{ urlPattern: `${rpc}*` }] })
+  return { held: () => paused.length, release: async () => { holding = false; await Promise.all(paused.map(requestId => p.cdp('Fetch.continueRequest', { requestId }))); await p.cdp('Fetch.disable') } }
+}
+/** A file the app saves lands in window.__saved instead of the downloads folder. */
+const CATCH_SAVES = `const click = HTMLAnchorElement.prototype.click
+HTMLAnchorElement.prototype.click = function () { if (!this.download) return click.call(this); fetch(this.href).then(r => r.text()).then(t => { window.__saved = t }) }`
+async function saved(p: Page): Promise<string> {
+  await p.until('window.__saved', 'a saved file')
+  return p.js('const t = window.__saved; window.__saved = undefined; return t')
+}
+const here = (p: Page): Promise<string> => p.js('return location.href')
+/** A browser that won't store link signatures (a full or locked-down storage); everything else it stores as usual. */
+const NO_SIG_STORE = `const set = Storage.prototype.setItem
+Storage.prototype.setItem = function (k, v) { if (String(k).startsWith('safesync:link-proof:')) throw new DOMException('full', 'QuotaExceededError'); return set.call(this, k, v) }`
+const refreshRow = (p: Page, chainId: number) => p.js(`document.querySelector('button[aria-label="Read Chain ${chainId} again"]').click()`)
+
+/** Waits until each Safe's row says these, in order: its count ("1/2"), or its status, or Execute. */
+const counts = (p: Page, want: string[]) => p.until(`JSON.stringify([...document.querySelectorAll('table.list tbody tr:not(.details) td.grow-cell')]
+  .map(td => td.innerText.trim().split('\\n')[0])) === ${JSON.stringify(JSON.stringify(want))}`, `the rows to read ${want.join(', ')}`)
+
+test.skipIf(!enabled)('signatures by link: composed without the service, signed in two browsers, merged in either order, executed by a third', async () => {
+  // The proposer chose Share by link before Review (the draft has it), so preparing asks the service nothing.
+  const proposer = await chrome.page()
+  await proposer.go(app)
+  await proposer.click('Continue with 3 Safes')
+  await proposer.until(`document.querySelector('.signing .seg.on')?.textContent.trim() === 'Share by link'`, 'the choice at Build Txn')
+  await proposer.click('Review 3 Safes')
+  await proposer.until(`/3 ready to sign/.test(document.body.innerText) && !document.querySelector('main .spin')`, 'the review')
+  expect(await proposer.text()).toContain("Each Safe's on-chain nonce is used")
+  await proposer.click('Copy signing link')
+  const link = await proposer.copied()
+  const batch = await decodeBatch(link.split('#')[1])
+  expect(batch.signing).toBe('link')
+
+  // Two owners open their own copies of the link in fresh browsers, read how their signature will travel, sign, and copy
+  // a signed link. A1's browser won't store them.
+  const sign = async (a: Account, noStore = false) => {
+    const p = await chrome.page()
+    if (noStore) await p.cdp('Page.addScriptToEvaluateOnNewDocument', { source: NO_SIG_STORE })
+    await p.go(link)
+    await p.until(`document.querySelector('.signing-note') && document.querySelector('textarea[aria-label="Paste signed links"]')`, 'how signatures are shared')
+    expect(await p.text()).toContain('Nothing goes to the Safe service')
+    expect(await p.text()).not.toMatch(/known here/) // nothing signed here yet, so nothing to send on
+    await connect(p, a)
+    const entries = await p.js('return history.length')
+    await p.click('Sign 3')
+    await p.until(`/Signed all 3/.test(document.body.innerText)`, 'three signatures')
+    // Beside the result: what's known here, and that the page's address holds it, in place of the link opened.
+    const text = await p.text()
+    expect(text).toContain("3 signatures known here. This page's address holds them all")
+    if (noStore) expect(text).toContain("This browser won't keep them")
+    await p.until(`location.href !== ${JSON.stringify(link)}`, 'the signatures in the address bar')
+    expect(await p.js('return history.length')).toBe(entries)
+    await p.click('Copy signed link')
+    const signed = await p.copied()
+    expect(signed).toBe(await here(p))
+    return { p, signed }
+  }
+  const a0 = await sign(A0), a1 = await sign(A1, true)
+  expect(a0.signed.startsWith(`${link}.`)).toBe(true)
+  // Opening the original again, A0's browser has them, apart from the store an ordinary link uploads from, and its
+  // address bar holds them again.
+  await a0.p.go(link)
+  await connect(a0.p, A0)
+  await a0.p.until(`/Signed all 3/.test(document.body.innerText) && location.href === ${JSON.stringify(a0.signed)}`, 'the signatures after a reload')
+  const keys: string[] = await a0.p.js('return Object.keys(localStorage)')
+  expect(keys.filter(k => k.startsWith('safesync:link-proof:'))).toHaveLength(3)
+  expect(keys.filter(k => k.startsWith('safesync:sig:'))).toEqual([])
+
+  // Whoever gathers them opens one returned link and pastes the other, in either order, without connecting a wallet.
+  const merge = async (open: string, then: string) => {
+    const p = await chrome.page()
+    await p.go(open)
+    await p.until(p.button('Connect wallet'), 'no wallet')
+    await p.until(`/Added 3 signatures/.test(document.body.innerText)`, 'the link\'s signatures')
+    await counts(p, ['1/2', '1/2', '1/3'])
+    // Said as the Safes stand once read, not as they stood mid-read.
+    await p.until(`document.querySelector('.merge-note')?.innerText.includes('1 of 2 on Chain ${ONE}, Chain ${TWO}; 1 of 3 on Chain ${THREE}')`, 'the note with the counts')
+    await p.type('textarea[aria-label="Paste signed links"]', `Signed: ${then}`)
+    await p.click('Add')
+    await p.until(`/Added 3 signatures/.test(document.body.innerText) && !/1\\/2/.test(document.body.innerText)`, 'the pasted signatures')
+    // The same link again adds nothing.
+    await p.type('textarea[aria-label="Paste signed links"]', then)
+    await p.click('Add')
+    await p.until(`/Already included/.test(document.body.innerText)`, 'nothing added twice')
+    return p
+  }
+  await merge(a1.signed, a0.signed)
+  const coordinator = await merge(a0.signed, a1.signed)
+  await counts(coordinator, ['ready to execute', 'ready to execute', '2/3'])
+  // Another batch's link is turned away.
+  const other: Batch = { ...batch, txs: batch.txs.slice(0, 2) }
+  await coordinator.type('textarea[aria-label="Paste signed links"]', `${app}#${await encodeBatch(other)}.${a0.signed.slice(a0.signed.lastIndexOf('.') + 1)}`)
+  await coordinator.click('Add')
+  await coordinator.until(`/That link is for a different batch/.test(document.body.innerText)`, 'the other batch refused')
+  // Still without a wallet, the coordinator copies one link with both; a browser that has never seen the batch opens it.
+  await coordinator.click('Copy signed link')
+  const merged = await coordinator.copied()
+  const executor = await chrome.page()
+  await executor.go(merged)
+  await executor.until(`/Added 6 signatures/.test(document.body.innerText)`, 'the merged link\'s signatures')
+  await counts(executor, ['ready to execute', 'ready to execute', '2/3'])
+
+  // Only the two Safes at their threshold execute, by an account that owns neither.
+  await connect(executor, EXECUTOR)
+  await executor.click('Queue all executions')
+  await executor.until(`/Executed 2 of 3/.test(document.body.innerText)`, 'two executions')
+  expect((await readSafe(ONE, sb.team)).owners).toHaveLength(4)
+  expect((await readSafe(THREE, sb.team)).nonce).toBe(batch.txs[2].nonce)
+  expect(sb.service.requests).toEqual([])
+}, 180_000)
+
+test.skipIf(!enabled)('approvals on-chain: per-chain counts from each Safe, nothing sent twice, a reload while one confirms, a rejection, a separate executor', async () => {
+  const txs = await build3([ONE, TWO], 'threshold 3')
+  const frag = await encodeBatch({ title: 'Threshold 3', created: Date.now(), txs, labels: {}, src: null, signing: 'onchain' }), link = `${app}#${frag}`
+
+  // A0 approves on both chains; the second chain holds its block back, so that approval is still on its way.
+  const p0 = await chrome.page()
+  await p0.go(link)
+  await p0.until(`/public and stays on-chain/.test(document.querySelector('.signing-note')?.innerText)`, 'what an approval costs')
+  await connect(p0, A0)
+  await anvil(TWO, 'evm_setAutomine', [false])
+  await p0.click('Approve 2')
+  await p0.until(`/Approved all 2/.test(document.body.innerText) && /confirming/.test(document.body.innerText)`, 'two approvals sent')
+  // A reload goes on waiting for it, and offers nothing to approve again.
+  await p0.go(link)
+  await connect(p0, A0)
+  await p0.until(`document.querySelector('.ico.pending') && /confirming/.test(document.body.innerText)`, 'the approval still on its way')
+  expect(await p0.js(`return !${p0.button('Approve 1')} && !${p0.button('Approve 2')}`)).toBe(true)
+  await counts(p0, ['1/2', '0/2'])
+  // In the same page, another link and back: the row shown now follows the approval on its way. When the RPC fails to give
+  // its receipt, it stays held (nothing to approve again) and the row says so; a refresh then finds it on the Safe.
+  const away: Batch = { title: 'Away', created: Date.now(), txs: txs.slice(0, 1), labels: {}, src: null, signing: 'link' }
+  await p0.js(`location.hash = ${JSON.stringify(await encodeBatch(away))}`)
+  await p0.until(`document.querySelector('.fingerprint')?.textContent === ${JSON.stringify(batchId(away))}`, 'the other link')
+  await p0.js(`location.hash = ${JSON.stringify(frag)}`)
+  await p0.until(`document.querySelector('.ico.pending') && /confirming/.test(document.body.innerText)`, 'the approval followed again')
+  const restore = await failRpc(p0, sb.rpc[TWO], 'eth_getTransactionReceipt')
+  await anvil(TWO, 'evm_mine'); await anvil(TWO, 'evm_setAutomine', [true])
+  await p0.until(`/Your approval isn't confirmed/.test(document.body.innerText)`, 'the receipt it couldn\'t get')
+  expect(await p0.js(`return !${p0.button('Approve 1')}`)).toBe(true)
+  await restore()
+  await refreshRow(p0, TWO)
+  await p0.until(`!/confirming/.test(document.body.innerText) && !document.querySelector('.ico.pending')`, 'the approval confirmed')
+  await counts(p0, ['1/2', '1/2'])
+
+  // A1 approved the first chain elsewhere; here only the second is left. That approval never reaches a block (the wallet
+  // dropped it): once the RPC doesn't know it, A1 may approve again, and rejects that in the wallet.
+  const w = wallet(A1, ONE)
+  await w.waitForTransactionReceipt({ hash: await w.sendTransaction({ to: sb.team, data: approveData(safeTxHash(txs[0])), chain: null }) })
+  const p1 = await chrome.page()
+  await p1.go(link)
+  await connect(p1, A1)
+  await counts(p1, ['Execute', '1/2'])
+  await anvil(TWO, 'evm_setAutomine', [false])
+  await p1.click('Approve 1')
+  await p1.until(`/confirming/.test(document.body.innerText)`, 'the approval sent')
+  const sent: Hex = await p1.js(`return JSON.parse(localStorage.getItem('safesync:approving:${safeTxHash(txs[1])}'))[${JSON.stringify(A1.address.toLowerCase())}]`)
+  await anvil(TWO, 'anvil_dropTransaction', [sent]); await anvil(TWO, 'evm_setAutomine', [true])
+  await refreshRow(p1, TWO)
+  await p1.click('It was dropped: approve again')
+  await p1.js(`const c = document.querySelector('html > div input[type=checkbox]'); c.checked = true; c.dispatchEvent(new Event('change'))`)
+  await p1.click('Approve 1')
+  await p1.until(`/rejected in your wallet/.test(document.body.innerText) && document.querySelector('.ico.warn[aria-label="Rejected in your wallet"]')`, 'the rejection on its row')
+  await p1.until(p1.button('Approve 1'), 'the row still to approve')
+
+  // An account that owns neither executes the Safe at quorum; the other keeps its nonce.
+  const pe = await chrome.page()
+  await pe.go(link)
+  await connect(pe, EXECUTOR)
+  await pe.click('Queue all executions')
+  await pe.until(`/Executed 1 of 2/.test(document.body.innerText)`, 'one execution')
+  expect((await readSafe(ONE, sb.team)).threshold).toBe(3)
+  expect((await readSafe(TWO, sb.team)).nonce).toBe(txs[1].nonce)
+  expect(sb.service.requests).toEqual([])
+}, 180_000)
+
+test.skipIf(!enabled)('an ordinary link with the same transactions as a link batch finds none of its signatures, and uploads nothing', async () => {
+  // The link batch's transactions on the 3-of-3 Safe, still unexecuted, as an ordinary link in A0's browser.
+  const tx: Tx = (await build3([THREE], sb.actions))[0]
+  const signedHere = await chrome.page()
+  const asLink = `${app}#${await encodeBatch({ title: 'T', created: Date.now(), txs: [tx], labels: {}, src: null, signing: 'link' })}`
+  await signedHere.go(asLink)
+  await connect(signedHere, A0)
+  await signedHere.click('Sign 1')
+  await signedHere.until(`/Signed all 1/.test(document.body.innerText)`, 'a link signature')
+  await signedHere.click('Copy signed link')
+  const signed = await signedHere.copied()
+  expect(sb.service.requests).toEqual([])
+  const ordinary: Batch = { title: 'T', created: Date.now(), txs: [tx], labels: {}, src: null }, plain = await encodeBatch(ordinary)
+  await signedHere.go(`${app}#${plain}`)
+  await connect(signedHere, A0)
+  await signedHere.until(signedHere.button('Sign 1'), 'a signature still to make')
+
+  // Elsewhere, the signed link opens, and the ordinary link replaces it while its signatures wait for the Safe's read:
+  // they land nowhere, not in the ordinary link's rows, its store or the address bar.
+  const racer = await chrome.page()
+  await racer.go(app)
+  const hold = await holdRpc(racer, sb.rpc[THREE])
+  await racer.js(`location.hash = ${JSON.stringify(signed.split('#')[1])}`)
+  await racer.until(`document.querySelector('.fingerprint')`, 'the signed link')
+  for (let i = 0; !hold.held(); i++) { if (i > 100) throw new Error('No read held'); await Bun.sleep(50) }
+  await racer.js(`location.hash = ${JSON.stringify(plain)}`)
+  await racer.until(`document.querySelector('.fingerprint')?.textContent === ${JSON.stringify(batchId(ordinary))}`, 'the ordinary link')
+  await hold.release()
+  await counts(racer, ['0/3'])
+  await racer.until(`!document.querySelector('.merge-note')`, 'no merge under way') // the merge for the signed link, had it gone on
+  expect(await racer.text()).not.toContain('Added')
+  expect(await here(racer)).toBe(`${app}#${plain}`)
+  expect(await racer.js(`return Object.keys(localStorage).filter(k => k.startsWith('safesync:sig:') && localStorage.getItem(k) !== '{}')`)).toEqual([])
+  expect(sb.service.requests.length).toBeGreaterThan(0) // an ordinary link does read the service
+  expect(sb.service.requests.filter(r => !/^(GET|OPTIONS) /.test(r))).toEqual([]) // reads and their CORS preflights only
+}, 120_000)
+
+/** Closes what a page was doing (a Safe service batch reads the service), and forgets the requests it made. */
+async function leave(p: Page) {
+  await p.cdp('Page.navigate', { url: 'about:blank' })
+  await p.until(`location.href === 'about:blank'`, 'the page left')
+  sb.service.requests.length = 0
+}
+/**
+ * A fake Sourcify for this page: `answer` gives each request's status and body, or undefined to fail it as offline.
+ * Returns every request it saw, with its headers.
+ */
+async function fakeSourcify(p: Page, answer: (chainId: number, address: string, fields: string) => { status?: number; body?: unknown } | undefined) {
+  const asked: { url: URL; headers: Record<string, string>; method: string }[] = []
+  p.on('Fetch.requestPaused', ({ requestId, request }) => {
+    const url = new URL(request.url)
+    if (url.hostname !== 'sourcify.dev') return p.cdp('Fetch.continueRequest', { requestId })
+    asked.push({ url, headers: request.headers, method: request.method })
+    const [, , , , chainId, address] = url.pathname.split('/') // /server/v2/contract/{chainId}/{address}
+    const a = answer(Number(chainId), address, url.searchParams.get('fields') ?? '')
+    if (!a) return p.cdp('Fetch.failRequest', { requestId, errorReason: 'NameNotResolved' })
+    return p.cdp('Fetch.fulfillRequest', { requestId, responseCode: a.status ?? 200, body: Buffer.from(JSON.stringify(a.body ?? {})).toString('base64'),
+      responseHeaders: [{ name: 'content-type', value: 'application/json' }, { name: 'access-control-allow-origin', value: '*' }] })
+  })
+  await p.cdp('Fetch.enable', { patterns: [{ urlPattern: 'https://sourcify.dev/*' }] })
+  return asked
+}
+
+test.skipIf(!enabled)("before any wallet: calls decoded by their contracts' verified ABIs, from Sourcify only once a link batch asks, anything else flagged with its bytes", async () => {
+  sb.service.requests.length = 0 // the ordinary link before this one does read the service
+  const SAFE = sb.team, [VAULT, PROXY, IMPL, UNVERIFIED, OFFLINE] = ['1a', '2b', '3c', '4d', '5e'].map(b => getAddress(`0x${b.repeat(20)}`))
+  const vaultAbi = parseAbi(['function configureReserve(address reserve, uint256 limit)', 'function setRoutes((address target, uint64 weight)[] routes, bytes32 tag)'])
+  const implAbi = parseAbi(['function rebalance(uint256[] amounts, address to)'])
+  const configure = (limit: bigint) => encodeFunctionData({ abi: vaultAbi, functionName: 'configureReserve', args: [VAULT, limit] })
+  const routes = encodeFunctionData({ abi: vaultAbi, functionName: 'setRoutes', args: [[{ target: PROXY, weight: 3n }, { target: SAFE, weight: 2n ** 63n }], `0x${'ab'.repeat(32)}`] })
+  const big = 2n ** 200n, rebalance = encodeFunctionData({ abi: implAbi, functionName: 'rebalance', args: [[1n, big], SAFE] })
+  const call = (chainId: number, to: Address, data: Hex, operation: 0 | 1 = 0): Tx => ({ chainId, safe: SAFE, nonce: 7, to, value: '0', data, operation })
+  // Known chain ids, read nowhere: this browser reaches only this machine, so each row just can't read its chain.
+  const txs = [
+    call(1, '0x40A2aCCbd92BCA938b02010E17A5b8929b49130D', packMultiSend([configure(372819n), configure(372821n), routes].map(data => ({ to: VAULT, value: 0n, data }))), 1),
+    call(10, PROXY, rebalance), call(42161, UNVERIFIED, '0x12345678abcd'), call(8453, OFFLINE, configure(5n)),
+  ]
+  const record = (chainId: number, address: string, extra: object) => ({ chainId: String(chainId), address, match: 'match', creationMatch: 'exact_match', runtimeMatch: 'exact_match', ...extra })
+  let offline = true
+  const SOURCE = { 'src/ReserveVault.sol': { content: 'contract ReserveVault { /* <b>not markup</b> */ }' }, 'lib/Math.sol': { content: 'library Math {}' } }
+  const p = await chrome.page()
+  const asked = await fakeSourcify(p, (chainId, address, fields) => {
+    const a = address.toLowerCase()
+    if (a === OFFLINE.toLowerCase() && offline) return undefined
+    if (fields === 'sources') return { body: record(chainId, address, { sources: SOURCE }) }
+    if (fields === 'proxyResolution') return { body: record(chainId, address, { proxyResolution: a === PROXY.toLowerCase() ? { isProxy: true, proxyType: 'EIP1967Proxy', implementations: [{ address: IMPL, name: 'ReserveV2' }] } : { isProxy: false, proxyType: null, implementations: [] } }) }
+    if (a === UNVERIFIED.toLowerCase()) return { status: 404, body: { match: null, runtimeMatch: null, chainId: String(chainId), address } }
+    if (a === PROXY.toLowerCase()) return { body: record(chainId, address, { abi: parseAbi(['function upgradeTo(address)']), compilation: { name: 'ReserveProxy' }, runtimeMatch: 'match' }) }
+    return { body: record(chainId, address, { abi: a === IMPL.toLowerCase() ? implAbi : vaultAbi, compilation: { name: a === IMPL.toLowerCase() ? 'ReserveV2' : 'ReserveVault' } }) }
+  })
+  const link = `${app}#${await encodeBatch({ title: 'Reserves', created: Date.now(), txs, labels: {}, src: null, signing: 'link' })}`
+  const main = async () => (await p.js(`return document.querySelector('main section').innerText`)).replace(/\s+/g, ' ') as string
+  await p.go(link)
+  await p.until(`document.querySelectorAll('.change').length === 4 && ${p.button('Load verified details')}`, 'the calls, one group per Safe')
+  // A link batch asks nobody until someone chooses to: every call to another contract is flagged, with its bytes.
+  let text = await main()
+  expect(asked).toEqual([])
+  expect(text).toContain("Every Safe has a call that isn't decoded: before signing, check its selector, target and bytes.")
+  expect(text).toContain("6 calls to 4 contracts aren't decoded yet. Load verified details asks Sourcify for each contract's verified ABI")
+  expect(text).toContain(`Unknown call selector 0x12345678 on ${short(UNVERIFIED)} , 6 bytes`)
+
+  await p.click('Load verified details')
+  await p.until(`/rebalance/.test(document.querySelector('main section').innerText) && /couldn't be asked/.test(document.querySelector('main section').innerText)`, 'the verified calls')
+  text = await main()
+  // One ABI request per contract however many calls it has: just the chain, the address and the fields, nothing else.
+  const what = asked.map(a => `${a.url.pathname.split('/').slice(4).join(' ')} ${a.url.searchParams.get('fields')}`)
+  expect(what.sort()).toEqual([`1 ${VAULT} abi,compilation.name`, `10 ${IMPL} abi,compilation.name`, `10 ${PROXY} abi,compilation.name`, `10 ${PROXY} proxyResolution`, `42161 ${UNVERIFIED} abi,compilation.name`, `8453 ${OFFLINE} abi,compilation.name`].sort())
+  for (const a of asked) {
+    expect([a.method, [...a.url.searchParams.keys()], a.url.hash]).toEqual(['GET', ['fields'], ''])
+    expect(Object.keys(a.headers).map(h => h.toLowerCase()).filter(h => ['referer', 'cookie', 'authorization'].includes(h))).toEqual([])
+    for (const secret of [SAFE.slice(2), configure(372819n).slice(10, 40), safeTxHash(txs[0]).slice(2)]) expect(a.url.href.toLowerCase()).not.toContain(secret.toLowerCase())
+  }
+  // The exact values by name: the same contract's two calls, an array of tuples, a proxy's call by its one implementation.
+  expect(text).toContain('configureReserve(reserve')
+  expect(text.replace(/,/g, '')).toContain('limit 372819')
+  expect(text.replace(/,/g, '')).toContain('limit 372821')
+  expect(text).toMatch(/setRoutes\(routes \[\(target 0x\w+…\w+ , weight 3\), \(target this Safe, weight 9223372036854775808\)\], tag 0x/)
+  expect(text).toContain(`rebalance(amounts [1, ${big}], to this Safe) on ${short(PROXY)}`)
+  // A contract Sourcify doesn't have stays undecoded; one it couldn't be asked about says so, and can be asked again.
+  expect(text).toContain('2 Safes have a call that isn\'t decoded')
+  expect(text).toContain("Sourcify couldn't be asked about 1 contract")
+  offline = false
+  await p.click('Try again')
+  await p.until(`!/couldn't be asked/.test(document.querySelector('main section').innerText) && document.querySelectorAll('.verified').length === 5`, 'the call decoded on a second try')
+  expect(await main()).toContain("1 Safe has a call that isn't decoded")
+
+  // A Safe's details: every value in full, where the ABI came from and how Sourcify matched it, and the source on request.
+  const details = async (chain: string) => {
+    await p.js(`document.querySelector('button[aria-label="Details for ${chain}"]').click()`)
+    await p.until(`document.querySelector('tr.details .kv')`, 'the details')
+    return (await p.js(`return [...document.querySelectorAll('tr.details')].map(d => d.innerText).join('\\n')`)).replace(/\s+/g, ' ') as string
+  }
+  let kv = await details('OP Mainnet')
+  expect(kv).toContain(`rebalance on ${PROXY} amounts uint256[] [1, ${big}] to address this Safe`)
+  expect(kv).toContain(`Called proxy ReserveProxy ${short(PROXY)} (match, metadata differs). Decoded with the ABI Sourcify verified for its implementation ReserveV2 ${short(IMPL)} (exact match), as Sourcify resolved it at`)
+  kv = await details('Arbitrum One')
+  expect(kv).toContain('Not verified on Sourcify for this chain')
+  kv = await details('Ethereum Mainnet')
+  expect(kv).toContain(`configureReserve on ${VAULT} reserve address ${VAULT}`)
+  expect(kv).toContain('Decoded with the ABI Sourcify verified for ReserveVault')
+  expect(asked.filter(a => a.url.searchParams.get('fields') === 'sources')).toEqual([])
+  await p.js(`[...document.querySelectorAll('tr.details button')].find(b => b.textContent.trim() === 'View verified source').click()`)
+  await p.until(`document.querySelector('.source pre')?.textContent.includes('ReserveVault')`, 'the source')
+  expect(await p.js(`return [document.querySelector('.source pre').textContent, document.querySelector('.source pre b'), [...document.querySelectorAll('.source option')].map(o => o.textContent)]`))
+    .toEqual(['contract ReserveVault { /* <b>not markup</b> */ }', null, ['src/ReserveVault.sol', 'lib/Math.sol']])
+  await p.click('Hide source')
+  await p.js(`[...document.querySelectorAll('tr.details button')].find(b => b.textContent.trim() === 'View verified source').click()`)
+  await p.until(`document.querySelector('.source pre')`, 'the source again')
+  expect(asked.filter(a => a.url.searchParams.get('fields') === 'sources')).toHaveLength(1)
+
+  // Opened again here: what this browser cached decodes with nothing asked. A proxy's implementation waits to be asked
+  // again (it can change), and so does a contract Sourcify didn't have (it may be verified since).
+  await p.until(`new Promise(r => { const q = indexedDB.open('safesync-verified'); q.onsuccess = () => { const c = q.result.transaction('abi').objectStore('abi').count(); c.onsuccess = () => r(c.result >= 4) } })`, 'the cache written')
+  const before = asked.length
+  await p.go(link)
+  await p.until(`document.querySelectorAll('.verified').length === 4 && ${p.button('Load verified details')}`, 'the cached calls')
+  text = await main()
+  expect(asked.length).toBe(before)
+  expect(text).toContain("2 calls to 2 contracts aren't decoded yet")
+  expect(text).toContain(`Unknown call selector ${rebalance.slice(0, 10)} on ${short(PROXY)}`)
+  expect(sb.service.requests).toEqual([])
+
+  // A Safe service batch looks its calls up by itself, once per contract.
+  const q = await chrome.page(), seen = await fakeSourcify(q, (chainId, address) => ({ body: record(chainId, address, { abi: vaultAbi, compilation: { name: 'ReserveVault' } }) }))
+  const ordinary = (await noop(ONE, VAULT))
+  await q.go(`${app}#${await encodeBatch({ title: 'Reserve', created: Date.now(), txs: [{ ...ordinary, data: configure(9n) }], labels: {}, src: null })}`)
+  await q.until(`document.querySelector('.verified')`, 'the call looked up')
+  expect(seen.map(a => `${a.url.pathname.split('/').slice(4).join(' ')} ${a.url.searchParams.get('fields')}`)).toEqual([`${ONE} ${VAULT} abi,compilation.name`])
+  await leave(q) // it reads the Safe service, as an ordinary batch does: the tests after this one count none
+}, 90_000)
+
+test.skipIf(!enabled)('composing: a link draft asks Sourcify nothing until someone loads verified details; a Safe service draft looks its contracts up by itself', async () => {
+  const MULTISEND = '0x40A2aCCbd92BCA938b02010E17A5b8929b49130D', abi = parseAbi(['function multiSend(bytes transactions) payable'])
+  const p = await chrome.page()
+  const asked = await fakeSourcify(p, (chainId, address) => ({ body: { chainId: String(chainId), address, match: 'match', runtimeMatch: 'match', abi, compilation: { name: 'MultiSendCallOnly' } } }))
+  await p.go(app)
+  await p.click('Continue with 3 Safes')
+  await p.click('Other transaction')
+  await p.type('textarea[aria-label="Transaction to copy"]', JSON.stringify({ transactions: [{ to: MULTISEND, value: '0', data: encodeFunctionData({ abi, functionName: 'multiSend', args: ['0x'] }) }] }))
+  await p.until(`/from a Transaction Builder file/.test(document.body.innerText)`, 'the source read')
+  await p.click('Review 3 Safes')
+  await p.until(`/3 ready to sign/.test(document.body.innerText) && ${p.button('Load verified details')}`, 'the review')
+  expect(await p.text()).toContain("3 calls to 3 contracts aren't decoded yet")
+  expect(asked).toEqual([])
+  await p.click('Safe service')
+  await p.until(`/3 ready to sign/.test(document.body.innerText) && document.querySelectorAll('.verified').length === 1`, 'the call decoded, the same on every Safe')
+  expect(asked.map(a => a.url.pathname.split('/').slice(4).join(' ')).sort()).toEqual(SIMPLE_CHAIN_IDS.map(id => `${id} ${MULTISEND}`).sort())
+  expect(await p.text()).toContain('multiSend(transactions 0x)')
+  await leave(p)
+}, 60_000)
+
+/** A transaction that does nothing but take the Safe's nonce: `to` tells two of them apart. */
+const noop = async (chainId: number, to: Address = sb.team): Promise<Tx> => ({ chainId, safe: sb.team, nonce: (await readSafe(chainId, sb.team)).nonce, to, value: '0', data: '0x', operation: 0 })
+const addLinks = async (p: Page, text: string, says: string) => {
+  await p.type('textarea[aria-label="Paste signed links"]', text)
+  await p.click('Add')
+  await p.until(`document.querySelector('.merge-note')?.innerText.includes(${JSON.stringify(says)})`, `"${says}"`)
+}
+/** Copy signed link copies what the address bar holds. */
+async function copyLinkOf(p: Page) {
+  await p.click('Copy signed link')
+  const copied = await p.copied()
+  expect(copied).toBe(await here(p))
+  return copied
+}
+
+test.skipIf(!enabled)('equal participants: each address bar holds every signature known there, any page merges any link, tabs share theirs, and devices converge on one link', async () => {
+  // On the second chain the Safe is 2-of-4 (A0, A1 and the two added); on the third, 3-of-3 (A0, A1, A4).
+  const link = `${app}#${await encodeBatch({ title: 'Peers', created: Date.now(), txs: [await noop(TWO), await noop(THREE)], labels: {}, src: null, signing: 'link' })}`
+  const sign = async (p: Page, a: Account, n: number) => {
+    await connect(p, a)
+    const before = await here(p)
+    await p.click(`Sign ${n}`)
+    await p.until(`/Signed all ${n}/.test(document.body.innerText) && location.href !== ${JSON.stringify(before)}`, 'signed, in the address bar')
+  }
+
+  // Alice signs in one tab. Another tab of her browser, on the original link, has them too; there A4 (Carol, at her desk)
+  // signs the third chain, and Alice's first tab takes that up.
+  const alice = await chrome.page()
+  await alice.go(link)
+  await sign(alice, A0, 2)
+  const aliceLink = await copyLinkOf(alice)
+  const tab = await chrome.page(alice.context)
+  await tab.go(link)
+  await tab.until(`location.href === ${JSON.stringify(aliceLink)}`, "Alice's signatures in her other tab")
+  await counts(tab, ['1/2', '1/3'])
+  await sign(tab, A4, 1)
+  const withCarol = await copyLinkOf(tab)
+  await alice.until(`location.href === ${JSON.stringify(withCarol)}`, "the other tab's signature in the first")
+  await counts(alice, ['1/2', '2/3'])
+
+  // A slow chain must not delay carrying its proof or signing the healthy chain.
+  const slow = await chrome.page()
+  const delayed = await holdRpc(slow, sb.rpc[THREE])
+  try {
+    await slow.go(aliceLink)
+    await counts(slow, ['1/2', 'owner check pending'])
+    await connect(slow, A1)
+    await slow.click('Sign 1')
+    await slow.until('location.href !== ' + JSON.stringify(aliceLink), 'the new signature in the address bar', 5000)
+    await slow.js(`document.querySelectorAll('button').forEach(b => { if (b.textContent.trim() === 'Pause') b.click() })`)
+    const combined = await copyLinkOf(slow)
+    await delayed.release()
+    await counts(slow, ['Execute', '1/3'])
+    expect(await here(slow)).toBe(combined)
+  } finally { await slow.cdp('Fetch.disable') }
+
+  // Bob signs on his own device, from the original, then adds Alice's older link and the newer one: each once.
+  const bob = await chrome.page()
+  await bob.go(link)
+  await sign(bob, A1, 2)
+  const bobLink = await copyLinkOf(bob)
+  await addLinks(bob, aliceLink, `Added 2 signatures from ${short(A0.address)} · 2 of 2 on Chain ${TWO}; 2 of 3 on Chain ${THREE}`)
+  await addLinks(bob, aliceLink, 'Already included')
+  await addLinks(bob, `Here: ${withCarol}`, `Added ${short(A4.address)}'s signature · 3 of 3 on Chain ${THREE}`)
+  const all = await copyLinkOf(bob)
+  // Alice adds Bob's own link in her stale page: the same signatures, in another order, make the same link; her other tab follows.
+  await addLinks(alice, bobLink, `Added 2 signatures from ${short(A1.address)}`)
+  expect(await here(alice)).toBe(all)
+  await tab.until(`location.href === ${JSON.stringify(all)}`, 'the other tab with every signature')
+  // A link cut short is refused, and nothing held is lost.
+  await addLinks(alice, all.slice(0, -30), 'not readable')
+  expect(await copyLinkOf(alice)).toBe(all)
+  // Reopening Alice's older link, her browser adds what it knows; Back still leaves the page.
+  await alice.go(aliceLink)
+  await alice.until(`location.href === ${JSON.stringify(all)}`, 'the older link brought up to date')
+  await alice.js('history.back()')
+  await alice.until(`location.href === 'about:blank'`, 'Back')
+  // A browser that has seen none of it opens the link as it is.
+  const clean = await chrome.page()
+  await clean.go(all)
+  await counts(clean, ['ready to execute', 'ready to execute'])
+  expect(await here(clean)).toBe(all)
+
+  // With the third chain unreachable, a device keeps Alice's signature there waiting for its owner check: it stays in the
+  // address bar and in what it copies, and counts once the chain reads again, without adding the link again.
+  const offline = await chrome.page()
+  const back = await failRpc(offline, sb.rpc[THREE])
+  await offline.go(aliceLink)
+  await counts(offline, ['1/2', 'owner check pending'])
+  expect(await copyLinkOf(offline)).toBe(aliceLink)
+  const elsewhere = await chrome.page()
+  await elsewhere.go(aliceLink)
+  await counts(elsewhere, ['1/2', '1/3'])
+  await back()
+  await refreshRow(offline, THREE)
+  await counts(offline, ['1/2', '1/3'])
+  expect(await here(offline)).toBe(aliceLink)
+  expect(sb.service.requests).toEqual([])
+}, 180_000)
+
+test.skipIf(!enabled)('a batch too long for the address bar travels as a file: opened in a clean browser, signed, saved, and added to a stale page', async () => {
+  // A proposer's note no link can hold: random, so it doesn't compress.
+  const note = Array.from(crypto.getRandomValues(new Uint8Array(75_000)), b => b.toString(16).padStart(2, '0')).join('')
+  const batch: Batch = { title: 'Long', created: Date.now(), txs: [await noop(TWO, A0.address)], labels: {}, src: { note }, signing: 'link' }
+  const dir = mkdtempSync(join(tmpdir(), 'safe-sync-files-')), file = (name: string, text: string) => (writeFileSync(join(dir, name), text), join(dir, name))
+  const unsigned = file('unsigned.txt', fileText(`${app}#${await encodeBatch(batch)}`))
+  const open = async (path: string, noSignatureStorage = false) => {
+    const p = await chrome.page()
+    await p.cdp('Page.addScriptToEvaluateOnNewDocument', { source: CATCH_SAVES + (noSignatureStorage ? '\n' + NO_SIG_STORE : '') })
+    await p.go(app)
+    await p.upload('input[type=file]', path)
+    await p.until(`document.querySelector('.fingerprint')?.textContent === ${JSON.stringify(batchId(batch))}`, 'the batch from its file')
+    return p
+  }
+  const stale = await open(unsigned)
+  const signer = await open(unsigned, true)
+  expect(await here(signer)).toBe(app) // too long for the address bar, which says so
+  expect(await signer.text()).toContain("The address bar can't hold this batch")
+  await connect(signer, A0)
+  await signer.click('Sign 1')
+  await signer.until(`/Signed all 1/.test(document.body.innerText)`, 'signed')
+  expect(await signer.text()).toContain("1 signature known here. The address bar can't hold them: share them with Save signed batch, and open that file again after a reload.")
+  expect(await signer.js(`return !${signer.button('Copy signed link')}`)).toBe(true)
+  await signer.js(`document.querySelector('button[aria-label="Settings"]').click()`)
+  await signer.js(`document.querySelector('button[aria-label="Close settings"]').click()`)
+  await signer.until(`document.querySelector('.fingerprint')?.textContent === ${JSON.stringify(batchId(batch))} && /1 signature known here/.test(document.body.innerText)`, 'the same file and its in-memory signature after Settings')
+  await signer.click('Save signed batch')
+  const signed = file('signed.txt', await saved(signer))
+  // Added to the page still open on the unsigned file, and opened in a browser that never saw the batch.
+  await stale.upload('input[type=file]', signed)
+  await stale.until(`document.querySelector('.merge-note')?.innerText.includes(${JSON.stringify(`Added ${short(A0.address)}'s signature · 1 of 2 on Chain ${TWO}`)})`, 'the file merged')
+  const clean = await open(signed)
+  await counts(clean, ['1/2'])
+  expect(sb.service.requests).toEqual([])
+}, 120_000)

@@ -4,16 +4,25 @@ import {
   concat, createPublicClient, decodeAbiParameters, decodeFunctionData, encodeFunctionData, encodePacked,
   getAddress, hashDomain, hashMessage, hashStruct, hashTypedData, fallback, hexToBigInt, http, isAddress, keccak256,
   parseAbi, parseAbiItem, parseEther, recoverAddress, size, slice, toHex,
-  type AbiFunction, type Address, type Hex, type PublicClient,
+  type AbiFunction, type AbiParameter, type Address, type Hex, type PublicClient,
 } from 'viem'
 import { mainnet } from 'viem/chains'
 import { normalize } from 'viem/ens'
 import { CHAINS, type Chain } from './chains'
+import type { Explained, Look, Origin } from './verified'
 
 export type Call = { to: Address; value: bigint; data: Hex }
 export type Tx = { chainId: number; safe: Address; nonce: number; to: Address; value: string; data: Hex; operation: 0 | 1 }
 export type Target = { chainId: number; safe: Address }
-export type Batch = { title: string; created: number; txs: Tx[]; labels: Record<string, string>; src: unknown }
+/**
+ * How signers' approvals reach whoever executes: the chain's Safe service (the default), signatures shared in links
+ * ('link'), or approveHash on the Safe itself ('onchain'). The last two never contact a Safe service.
+ */
+export type Signing = 'service' | 'link' | 'onchain'
+export const SIGNINGS: readonly Signing[] = ['service', 'link', 'onchain']
+/** `signing` is set only for the two modes without the Safe service: an ordinary link has none, as before. */
+export type Batch = { title: string; created: number; txs: Tx[]; labels: Record<string, string>; src: unknown; signing?: Exclude<Signing, 'service'> }
+export const signingOf = (b: Pick<Batch, 'signing'>): Signing => b.signing ?? 'service'
 
 export const ZERO = '0x0000000000000000000000000000000000000000' as Address
 const SENTINEL = '0x0000000000000000000000000000000000000001' as Address
@@ -38,13 +47,6 @@ export const SAFE_ABI = parseAbi([
 ])
 const MULTISEND_ABI = parseAbi(['function multiSend(bytes transactions) payable'])
 const ACCESSOR_ABI = parseAbi(['function simulate(address to, uint256 value, bytes data, uint8 operation) returns (uint256 estimate, bool success, bytes returnData)'])
-// Shown decoded in the review; anything else is shown as selector + raw bytes.
-const KNOWN_ABI = [...SAFE_ABI, ...MULTISEND_ABI, ...parseAbi([
-  'function transfer(address to, uint256 amount)',
-  'function approve(address spender, uint256 amount)',
-  'function transferFrom(address from, address to, uint256 amount)',
-])]
-
 // Canonical, eip155 and zkSync deployments (1.3.0, 1.4.1, 1.5.0). Any version works with any Safe >= 1.3.0;
 // the first one deployed on the chain is used. 1.3.0 canonical first, as Safe{Wallet}'s Transaction Builder does.
 const MULTISEND_CALL_ONLY = [
@@ -324,22 +326,47 @@ export async function readSafe(chainId: number, safe: Address): Promise<SafeStat
 // Each execTransaction emits one of these and uses the next nonce. txHash is the safeTxHash: indexed in some Safe
 // versions, in the data in others.
 const EXECUTION_TOPICS = ['ExecutionSuccess(bytes32,uint256)', 'ExecutionFailure(bytes32,uint256)'].map(e => keccak256(toHex(e)))
+const loggedHash = (l: { topics: readonly Hex[]; data: Hex }) => (l.topics[1] ?? slice(l.data, 0, 32)) as Hex
+
+type Receipt = { status: 'success' | 'reverted'; logs: readonly { address: string; topics: readonly Hex[]; data: Hex }[] }
 /**
- * The safeTxHash that used `nonce`, from the Safe's own execution events: the newest are read first, back to `since`
- * (ms) at most. Undefined when the chain can't tell.
+ * What an execution's receipt says the Safe did with `hash`: only the Safe's own ExecutionSuccess (or ExecutionFailure)
+ * for that hash tells. A successful outer transaction without either is 'unknown', not executed.
  */
-export async function executedAt(chainId: number, safe: Address, nonce: number, since: number): Promise<Hex | undefined> {
+export function executionOutcome(rc: Receipt, safe: Address, hash: Hex): 'success' | 'failure' | 'unknown' {
+  if (rc.status !== 'success') return 'failure'
+  const mine = rc.logs.filter(l => isExecutionLog(l, safe) && same(loggedHash(l), hash)), ok = mine.filter(l => l.topics[0] === EXECUTION_TOPICS[0]).length
+  // Both kinds for one hash in one transaction can't come from a single execution: it can't tell.
+  return !mine.length || (ok && ok < mine.length) ? 'unknown' : ok ? 'success' : 'failure'
+}
+/** An ExecutionSuccess or ExecutionFailure from the Safe's own address, in the shape its versions emit (hash indexed or not). */
+const isExecutionLog = (l: { address: string; topics: readonly Hex[]; data: Hex; removed?: boolean }, safe: Address) =>
+  !l.removed && same(l.address, safe) && EXECUTION_TOPICS.includes(l.topics[0]) && (l.topics.length === 2 ? size(l.data) === 32 : l.topics.length === 1 && size(l.data) === 64)
+
+/** What used a nonce: the safeTxHash, and whether the Safe reports it succeeded (ExecutionSuccess) or failed (ExecutionFailure). */
+export type Executed = { hash: Hex; ok: boolean }
+/**
+ * What used `nonce`, from the Safe's own execution events: the newest are read first, back to `since` (ms) at most.
+ * Undefined when the chain can't tell, or when the event it lands on shares its transaction with another execution
+ * event of this Safe (a nested call can emit one too).
+ */
+export async function executedAt(chainId: number, safe: Address, nonce: number, since: number): Promise<Executed | undefined> {
   const c = client(chainId), head = await c.getBlockNumber({ cacheTime: 0 }) // not the few-seconds-old cached one
   const now = Number(await c.readContract({ address: safe, abi: SAFE_ABI, functionName: 'nonce', blockNumber: head }))
-  const found: Hex[] = [] // newest first: the one that used `nonce` is the (now - nonce)th
+  type Log = { address: string; topics: Hex[]; data: Hex; transactionHash: Hex; removed?: boolean }
+  const found: Log[] = [] // newest first: the one that used `nonce` is the (now - nonce)th
   let to = head, span = 50_000n
   for (let reads = 0; nonce < now && reads < 40; reads++) {
     const from = to >= span ? to - span + 1n : 0n
-    let logs: { topics: Hex[]; data: Hex }[]
+    let logs: Log[]
     try { logs = await c.request({ method: 'eth_getLogs', params: [{ address: safe, topics: [EXECUTION_TOPICS], fromBlock: toHex(from), toBlock: toHex(to) }] }) as any }
     catch { if (span <= 1_000n) return undefined; span /= 5n; continue } // RPCs cap the range differently
-    found.push(...logs.reverse().map(l => (l.topics[1] ?? slice(l.data, 0, 32)) as Hex))
-    if (found.length >= now - nonce) return found[now - nonce - 1]
+    found.push(...logs.filter(l => isExecutionLog(l, safe)).reverse())
+    if (found.length >= now - nonce) {
+      const l = found[now - nonce - 1]
+      if (found.filter(x => x.transactionHash === l.transactionHash).length > 1) return undefined
+      return { hash: loggedHash(l), ok: l.topics[0] === EXECUTION_TOPICS[0] }
+    }
     if (from === 0n || Number((await c.getBlock({ blockNumber: from })).timestamp) * 1000 < since) return undefined
     to = from - 1n
   }
@@ -440,15 +467,25 @@ export function packMultiSend(calls: Call[]): Hex {
   return encodeFunctionData({ abi: MULTISEND_ABI, functionName: 'multiSend', args: [packed] })
 }
 
+/** The calls in a multiSend, only if every byte is accounted for exactly as MultiSend reads it: anything else throws. */
 export function unpackMultiSend(data: Hex): (Call & { operation: number })[] {
-  const [packed] = decodeFunctionData({ abi: MULTISEND_ABI, data }).args as [Hex]
-  const out: (Call & { operation: number })[] = []
-  for (let i = 0; i < size(packed);) {
-    const len = Number(hexToBigInt(slice(packed, i + 53, i + 85)))
-    out.push({ operation: Number(hexToBigInt(slice(packed, i, i + 1))), to: getAddress(slice(packed, i + 1, i + 21)), value: hexToBigInt(slice(packed, i + 21, i + 53)), data: len ? slice(packed, i + 85, i + 85 + len) : '0x' })
-    i += 85 + len
+  const [packed] = decodeExact(MULTISEND_ABI, data).args as [Hex]
+  const out: (Call & { operation: number })[] = [], n = size(packed)
+  for (let i = 0; i < n;) {
+    if (n - i < 85) throw new Error('Malformed multiSend')
+    const operation = Number(hexToBigInt(slice(packed, i, i + 1))), len = hexToBigInt(slice(packed, i + 53, i + 85))
+    if (operation > 1 || len > BigInt(n - i - 85)) throw new Error('Malformed multiSend')
+    out.push({ operation, to: getAddress(slice(packed, i + 1, i + 21)), value: hexToBigInt(slice(packed, i + 21, i + 53)), data: len ? slice(packed, i + 85, i + 85 + Number(len)) : '0x' })
+    i += 85 + Number(len)
   }
   return out
+}
+
+/** Decodes calldata only if it is exactly what the ABI encodes for those arguments: no extra, short or odd bytes. */
+function decodeExact<const A extends readonly AbiFunction[]>(abi: A, data: Hex) {
+  const d = decodeFunctionData({ abi: abi as readonly AbiFunction[], data })
+  if (encodeFunctionData({ abi: abi as readonly AbiFunction[], functionName: d.functionName, args: d.args } as any).toLowerCase() !== data.toLowerCase()) throw new Error('Not canonical calldata')
+  return d
 }
 
 const deployed = new Map<string, Promise<Address>>()
@@ -600,8 +637,38 @@ export function execData(tx: Tx, sigs: { owner: Address; sig: Hex }[], threshold
 // ---------------------------------------------------------------- batch link
 
 // The link stores each distinct payload once, with the Safe's own address as {self},
-// so the same change on 30 Safes costs barely more than on one.
-type Packed = { v: 1; title: string; created: number; labels: Record<string, string>; src: unknown; p: [string, string, string, number][]; t: [number, string, number, number][] }
+// so the same change on 30 Safes costs barely more than on one. An ordinary link is version 1, as it always was; a link
+// or on-chain batch is version 2 with its mode in `m`, so a version that doesn't know the mode refuses the link.
+type Packed = { v: 1 | 2; m?: Batch['signing']; title: string; created: number; labels: Record<string, string>; src: unknown; p: [string, string, string, number][]; t: [number, string, number, number][] }
+
+/** Anything in a link bigger than this, as text or inflated, isn't something Safe Sync made. */
+export const MAX_LINK = 1 << 20
+
+/** JSON → deflate → base64url: what goes after a link's #. */
+export async function pack(json: string): Promise<string> {
+  const buf = new Uint8Array(await new Response(new Blob([json]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer())
+  return base64url(buf)
+}
+
+export function base64url(bytes: Uint8Array): string {
+  let bin = ''
+  for (const b of bytes) bin += String.fromCharCode(b)
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+}
+/** The reverse of pack, refusing to inflate past MAX_LINK. */
+export async function unpack(s: string): Promise<string> {
+  if (s.length > MAX_LINK || !/^[A-Za-z0-9_-]*$/.test(s)) throw new Error('Not a Safe Sync link')
+  const bin = Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0))
+  const reader = new Blob([bin]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader()
+  const parts: Uint8Array[] = []
+  for (let total = 0; ;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    if ((total += value.length) > MAX_LINK) { await reader.cancel(); throw new Error('Too long') }
+    parts.push(value)
+  }
+  return new TextDecoder().decode(await new Blob(parts as BlobPart[]).arrayBuffer())
+}
 
 export async function encodeBatch(b: Batch): Promise<string> {
   const p: Packed['p'] = [], keys: string[] = []
@@ -613,17 +680,15 @@ export async function encodeBatch(b: Batch): Promise<string> {
     if (i < 0) i = keys.push(k) - 1, p.push(row)
     return [tx.chainId, tx.safe, tx.nonce, i] as [number, string, number, number]
   })
-  const json = JSON.stringify({ v: 1, title: b.title, created: b.created, labels: b.labels, src: b.src, p, t } satisfies Packed)
-  const buf = new Uint8Array(await new Response(new Blob([json]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer())
-  let bin = ''
-  for (const b of buf) bin += String.fromCharCode(b)
-  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+  const head = b.signing ? { v: 2 as const, m: b.signing } : { v: 1 as const }
+  return pack(JSON.stringify({ ...head, title: b.title, created: b.created, labels: b.labels, src: b.src, p, t } satisfies Packed))
 }
 
 export async function decodeBatch(s: string): Promise<Batch> {
-  const bin = Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0))
-  const j: Packed = JSON.parse(await new Response(new Blob([bin]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text())
-  if (j.v !== 1) throw new Error('Unsupported batch version')
+  const j: Packed = JSON.parse(await unpack(s))
+  if (j.v !== 1 && j.v !== 2) throw new Error('Unsupported batch version')
+  // Unknown modes fail closed: never fall back to the Safe service for a batch meant to stay off it.
+  if (j.v === 2 && j.m !== 'link' && j.m !== 'onchain') throw new Error('Unsupported signing mode')
   const txs = j.t.map(([chainId, safe, nonce, i]): Tx => {
     const [to, value, data, operation] = j.p[i], sa = getAddress(safe)
     if (operation !== 0 && operation !== 1) throw new Error('Bad operation')
@@ -632,33 +697,51 @@ export async function decodeBatch(s: string): Promise<Batch> {
     if (!/^0x([0-9a-f]{2})*$/i.test(d)) throw new Error('Bad calldata')
     return { chainId, safe: sa, nonce, to: to === 'self' ? sa : getAddress(to), value, data: d as Hex, operation }
   })
-  return { title: String(j.title ?? ''), created: Number(j.created), labels: j.labels ?? {}, src: j.src ?? null, txs }
+  return { title: String(j.title ?? ''), created: Number(j.created), labels: j.labels ?? {}, src: j.src ?? null, txs, ...(j.v === 2 ? { signing: j.m } : {}) }
 }
 
-/** Short fingerprint of exactly what will be signed — compare it out of band. */
-export const batchId = (b: Batch) => keccak256(toHex(b.txs.map(safeTxHash).join(''))).slice(2, 10).replace(/(.{4})/, '$1-')
+/**
+ * The batch's full identity: its safeTxHashes in order, and for a link or on-chain batch its mode too. Signatures merge
+ * only into the same identity. An ordinary link's is unchanged, so its fingerprint is too.
+ */
+export const batchKey = (b: Batch): Hex => keccak256(toHex(`${b.signing ? `${b.signing}:` : ''}${b.txs.map(safeTxHash).join('')}`))
+/** Short fingerprint of exactly what will be signed, and how — compare it out of band. */
+export const batchId = (b: Batch) => batchKey(b).slice(2, 10).replace(/(.{4})/, '$1-')
 
 // ---------------------------------------------------------------- review
 
-export type Step = { target: Address | 'self'; op: number; value: bigint; fn: string; args: [string, string][]; raw?: Hex }
+/** One argument of a decoded call: its ABI parameter (name, type, tuple components) and its exact value as decoded. */
+export type Arg = { name: string; param: AbiParameter; value: unknown }
+/**
+ * One call, decoded from its exact bytes. The Safe's own functions on itself are decoded here; any other contract's are
+ * decoded only by `explain` (its verified ABI), and `from` says where that ABI came from. `raw`: not decoded, so only
+ * its selector, target and bytes say what it is; for a call to another contract, `look` says why.
+ */
+export type Step = { target: Address | 'self'; op: number; value: bigint; data: Hex; fn: string; args: Arg[]; raw?: Hex; from?: Origin; look?: Look }
+/** What an external contract's call does, as far as is known here now (see verified.ts): pure, it looks nothing up. */
+export type Explainer = (to: Address, data: Hex) => Explained
 
-/** Human-readable steps for one transaction (MultiSend is unpacked). */
-export function describe(tx: Pick<Tx, 'to' | 'value' | 'data' | 'operation' | 'safe'>): Step[] {
+const argsOf = (fn: AbiFunction, values: readonly unknown[]): Arg[] => fn.inputs.map((param, i) => ({ name: param.name || `arg${i}`, param, value: values[i] }))
+
+/** Human-readable steps for one transaction (MultiSend is unpacked). Without `explain`, no other contract's call is decoded. */
+export function describe(tx: Pick<Tx, 'to' | 'value' | 'data' | 'operation' | 'safe'>, explain?: Explainer): Step[] {
   const step = (to: Address, value: bigint, data: Hex, op: number): Step => {
-    const target = same(to, tx.safe) ? 'self' : to
-    if (data === '0x') return { target, op, value, fn: value ? 'send native' : '(empty call)', args: [] }
-    try {
-      const d = decodeFunctionData({ abi: KNOWN_ABI, data })
-      const fn = KNOWN_ABI.find(f => f.type === 'function' && f.name === d.functionName) as AbiFunction
-      const args = (d.args ?? []).map((v, i): [string, string] =>
-        [fn.inputs[i].name ?? `arg${i}`, typeof v === 'string' && isAddress(v) && same(v, tx.safe) ? 'this Safe' : String(v)])
-      return { target, op, value, fn: d.functionName, args }
-    } catch {
-      return { target, op, value, fn: `unknown ${data.slice(0, 10)}`, args: [], raw: data }
+    const target: Address | 'self' = same(to, tx.safe) ? 'self' : to, at = { target, op, value, data }
+    if (data === '0x') return { ...at, fn: value ? 'send native' : '(empty call)', args: [] }
+    const raw = (look?: Look): Step => ({ ...at, fn: `unknown ${data.slice(0, 10)}`, args: [], raw: data, ...(look ? { look } : {}) })
+    // The Safe's own functions, which Safe Sync builds: decoded here, and never looked up anywhere.
+    if (target === 'self') {
+      try { const d = decodeExact(SAFE_ABI, data); return { ...at, fn: d.functionName, args: argsOf(SAFE_ABI.find(f => f.type === 'function' && f.name === d.functionName) as AbiFunction, d.args ?? []) } }
+      catch { return raw() }
     }
+    const e = explain?.(to, data) ?? { state: 'idle', why: 'Not looked up on Sourcify yet' }
+    return 'fn' in e ? { ...at, fn: e.fn.name, args: argsOf(e.fn, e.args), from: e.from } : raw(e)
   }
   if (tx.operation === 1 && MULTISEND_SET.has(tx.to.toLowerCase())) {
-    try { return unpackMultiSend(tx.data).map(c => step(c.to, c.value, c.data, c.operation)) } catch {}
+    try { return unpackMultiSend(tx.data).map(c => step(c.to, c.value, c.data, c.operation)) } catch {
+      // A MultiSend whose bytes don't split cleanly into calls: shown whole, undecoded, never as a partial list.
+      return [{ target: tx.to, op: 1, value: BigInt(tx.value), data: tx.data, fn: `unknown ${tx.data.slice(0, 10)}`, args: [], raw: tx.data }]
+    }
   }
   return [step(tx.to, BigInt(tx.value), tx.data, tx.operation)]
 }
@@ -674,7 +757,7 @@ export function ownerOps(tx: Pick<Tx, 'to' | 'value' | 'data' | 'operation' | 's
   const ops: OwnerOp[] = []
   for (const st of describe(tx)) {
     if (st.target !== 'self' || st.op !== 0) return null
-    const a = Object.fromEntries(st.args)
+    const a = Object.fromEntries(st.args.map(x => [x.name, String(x.value)]))
     if (st.fn === 'swapOwner') ops.push({ kind: 'swap', old: a.oldOwner, new: a.newOwner })
     else if (st.fn === 'addOwnerWithThreshold') ops.push({ kind: 'add', owner: a.owner, threshold: Number(a._threshold) })
     else if (st.fn === 'removeOwner') ops.push({ kind: 'remove', owner: a.owner, threshold: Number(a._threshold) })

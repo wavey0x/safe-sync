@@ -4,7 +4,8 @@
 import type { Address, Hex } from 'viem'
 import { chainOf, ZERO, type Queued, type Tx } from './safe'
 
-export const config = { service: {} as Record<number, string>, apiKey: '', gapMs: 1000 }
+// allowed: asked before every request. The app answers no while a batch that keeps its signatures off the service is open.
+export const config = { service: {} as Record<number, string>, apiKey: '', gapMs: 1000, allowed: () => true }
 
 export function serviceUrl(chainId: number): string | undefined {
   if (config.service[chainId]) return config.service[chainId].replace(/\/+$/, '').replace(/\/api$/, '')
@@ -33,6 +34,8 @@ async function api(chainId: number, path: string, body?: unknown, method = body 
   const host = new URL(base).host, keyed = !!config.apiKey && host === 'api.safe.global'
   for (let attempt = 0; ; attempt++) {
     await slot(host, keyed ? config.gapMs * 0.4 : config.gapMs)
+    // Asked again on every attempt, after the wait: a retry never goes out once the page has moved to such a batch.
+    if (!config.allowed()) throw new Error('The Safe service is off for this batch')
     const headers: Record<string, string> = { 'content-type': 'application/json' }
     if (keyed) headers.authorization = `Bearer ${config.apiKey}`
     const res = await fetch(`${base}/api${path}`, { method, headers, body: body ? JSON.stringify(body) : undefined })
@@ -64,7 +67,7 @@ async function list<T>(chainId: number, path: string): Promise<T[]> {
   }
 }
 
-export type ServiceTx = { safe: Address; to: Address; value: string; data: Hex | null; operation: number; nonce: string; safeTxHash: Hex; isExecuted: boolean; trusted: boolean; proposedByDelegate: Address | null; confirmations: { owner: Address; signature: Hex }[] }
+export type ServiceTx = { safe: Address; to: Address; value: string; data: Hex | null; operation: number; nonce: string; safeTxHash: Hex; isExecuted: boolean; isSuccessful?: boolean | null; trusted: boolean; proposedByDelegate: Address | null; confirmations: { owner: Address; signature: Hex }[] }
 
 export async function getTx(chainId: number, hash: Hex): Promise<ServiceTx | null> {
   const res = await api(chainId, `/v2/multisig-transactions/${hash}/`)

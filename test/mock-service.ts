@@ -322,11 +322,13 @@ export function startMockService(opts: MockOptions) {
   const reply = (status: number, body: unknown, extra: Record<string, string> = {}) =>
     new Response(body === null ? null : JSON.stringify(body), { status, headers: { ...cors, ...(body === null ? {} : { 'content-type': 'application/json' }), ...extra } })
 
+  const requests: string[] = [] // every request, preflights too: what a test checks a batch never sent
   const server = Bun.serve({
     port: opts.port ?? 0,
     async fetch(req, srv) {
-      if (req.method === 'OPTIONS') return reply(200, null)
       const url = new URL(req.url)
+      requests.push(`${req.method} ${url.pathname}${url.search}`)
+      if (req.method === 'OPTIONS') return reply(200, null)
       const res = await (async () => {
         const m = url.pathname.match(/^\/tx-service\/([a-z0-9-]+)\/api(\/.*)$/)
         const chainId = m ? shortToChain(m[1]) : undefined
@@ -370,7 +372,7 @@ export function startMockService(opts: MockOptions) {
     port: server.port,
     /** Base URL for a chain, in the same shape as https://api.safe.global/tx-service/<short>. */
     url: (chainId: number) => `http://127.0.0.1:${server.port}/tx-service/${CHAINS.find(c => c.id === chainId)?.short ?? chainId}`,
-    txs, delegates,
+    txs, delegates, requests,
     stop: () => server.stop(true),
   }
 }

@@ -87,6 +87,11 @@ details summary { cursor: pointer; color: var(--muted); font-size: 12px; }
 .steps { margin: 0; padding-left: 20px; display: grid; gap: 6px; }
 .fn { font-family: var(--mono); font-weight: 600; }
 .args { display: grid; gap: 1px; padding-left: 4px; margin-top: 2px; font-size: 12.5px; }
+.verified { font-size: 11px; border: 1px solid color-mix(in srgb, var(--good) 45%, transparent); color: var(--good); border-radius: 4px; padding: 0 4px; margin-left: 6px; }
+.origin { margin-top: 4px; } .origin button { padding: 2px 8px; font-size: 12px; }
+.source { display: grid; gap: 6px; margin-top: 6px; } .source select { max-width: 60%; font-size: 12px; }
+.source pre { margin: 0; max-height: 420px; overflow: auto; padding: 10px; background: var(--bg); border: 1px solid var(--line); border-radius: 7px; white-space: pre; font-size: 12px; }
+.verify { align-items: center; }
 
 /* Compose: Safes, owners, mode */
 .found { display: grid; gap: 6px; }
@@ -255,3 +260,9 @@ tr.details td { background: var(--bg); cursor: auto; }
   animation: glint 3s linear infinite; }
 @keyframes glint { to { --glint: 360deg; } }
 @media (prefers-reduced-motion: reduce) { .glint::before { display: none; } .glint { border-color: var(--accent); } }
+
+/* How approvals are collected: chosen at Build Txn and Review, and said on a link batch's page */
+.signing { display: grid; gap: 4px; }
+.signing-note { border-left: 3px solid var(--accent); padding: 2px 10px; }
+/* A batch file picked from a link-like label */
+.file-link { cursor: pointer; }
