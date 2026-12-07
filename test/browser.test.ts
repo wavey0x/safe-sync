@@ -311,7 +311,9 @@ test.skipIf(!enabled)('owner calls use the common verified ABI review and group 
   const first = encodeFunctionData({ abi, functionName: 'swapOwner', args: [A0.address, A1.address, EXECUTOR.address] })
   const second = encodeFunctionData({ abi, functionName: 'swapOwner', args: [A4.address, A1.address, EXECUTOR.address] })
   const tx = (chainId: number, data: Hex): Tx => ({ chainId, safe, to: safe, data, nonce: 0, operation: 0, value: '0' })
-  const batch: Batch = { title: 'Review calldata', created: Date.now(), labels: {}, src: null, signing: 'link', txs: [tx(ONE, first), tx(ONE, second), tx(TWO, first)] }
+  // Two more Safes call the same external target with identical bytes. Only one address argument is “this Safe”.
+  const txs = [tx(ONE, first), tx(ONE, second), tx(TWO, first), { ...tx(ONE, first), safe: A0.address }, { ...tx(ONE, first), safe: A4.address }]
+  const batch: Batch = { title: 'Review calldata', created: Date.now(), labels: {}, src: null, signing: 'link', txs }
   const p = await chrome.page()
   const requests = await fakeSourcify(p, (chainId, address, fields) => {
     const base = { chainId: String(chainId), address, match: 'exact_match', runtimeMatch: 'exact_match', creationMatch: 'exact_match' }
@@ -328,9 +330,9 @@ test.skipIf(!enabled)('owner calls use the common verified ABI review and group 
   expect((await summary()).join(' ')).toContain(first.slice(0, 10))
   expect((await summary()).join(' ')).not.toContain('swapOwner')
   await p.click('Load verified details')
-  await p.until("document.querySelectorAll('.change .verified').length === 2 && document.querySelector('.undecoded')", 'two verified calls and one unknown call')
+  await p.until("document.querySelectorAll('.change .verified').length === 4 && document.querySelector('.undecoded')", 'each distinct interpretation and one unknown call')
   const groups = await summary()
-  expect(groups).toHaveLength(3)
+  expect(groups).toHaveLength(5)
   expect(groups[0]).toContain('swapOwner(prevOwner')
   expect(groups[0]).toContain(short(A0.address))
   expect(groups[1]).toContain(short(A4.address))
@@ -339,6 +341,9 @@ test.skipIf(!enabled)('owner calls use the common verified ABI review and group 
     expect(group).toContain('this Safe'); expect(group).not.toContain('Outgoing')
   }
   expect(groups[2]).toContain('Unknown call')
+  expect(groups[3]).toContain('prevOwner this Safe')
+  expect(groups[4]).toContain('prevOwner ' + short(A0.address))
+  expect(groups[4]).not.toContain('this Safe')
   expect(requests).toHaveLength(4) // two contracts on ONE, plus its proxy resolution; one missing contract on TWO
   expect(requests.every(r => !r.url.toString().includes(first.slice(2, 10)) && r.url.hash === '')).toBe(true)
   await p.js("document.querySelector('button[aria-label^=\"Details for\"]').click()")

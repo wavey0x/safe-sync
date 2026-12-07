@@ -1604,8 +1604,9 @@ const actionsView = (tx: Tx, labels: Record<string, string>) => html`<div class=
 function callSummary(s: Step, labels: Record<string, string>, safe: Address) {
   const target = s.target === 'self' ? html`this Safe` : addr(s.target, labels)
   const from = s.from && [s.from.called.address, s.from.called.match, s.from.impl?.address, s.from.impl?.match]
-  // Group only identical bytes and matching ABI fields.
-  const key = JSON.stringify([s.target, s.op, String(s.value), s.data, s.fn, s.args.map(a => a.param), from])
+  // Identical calldata can show an address as “this Safe” for just one signer. Compare the displayed arguments too.
+  const args = JSON.stringify(s.args, (_, v) => typeof v === 'bigint' ? v.toString() : typeof v === 'string' && eq(v, safe) ? 'self' : v)
+  const key = JSON.stringify([s.target, s.op, String(s.value), s.data, s.fn, args, from])
   const value = s.value ? html` with ${s.value.toString()} wei` : nothing
   if (s.raw) return { key, verb: html`<b class="bad" data-tip=${s.look ? `${s.look.why}. ${SELECTOR_TIP}` : SELECTOR_TIP}>${s.op === 1 ? 'Unknown delegatecall' : 'Unknown call'}</b>`,
     view: html`<span class="muted">selector</span> <span class="mono">${s.raw.slice(0, 10)}</span> on ${target}${value}, <span class="muted">${(s.raw.length - 2) / 2} bytes</span>${copyButton(s.raw, 'Copy bytes')}` }
