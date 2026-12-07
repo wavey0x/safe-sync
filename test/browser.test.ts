@@ -9,7 +9,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { batchId, decodeBatch, encodeBatch, execData, normalizeSig, packMultiSend, parseActions, prepareTarget, readSafe, safeTxHash, short, walletTypedData, type Batch, type Tx } from '../src/safe'
-import { approveData, fileText } from '../src/sharing'
+import { approveData, encodeSigs, fileText } from '../src/sharing'
 import { startChrome, type Page } from './chrome'
 import { ACCOUNTS, SIMPLE_CHAIN_IDS, startSandbox, type Sandbox } from './sandbox'
 
@@ -71,12 +71,10 @@ async function holdRpc(p: Page, rpc: string) {
   await p.cdp('Fetch.enable', { patterns: [{ urlPattern: `${rpc}*` }] })
   return { held: () => paused.length, release: async () => { holding = false; await Promise.all(paused.map(requestId => p.cdp('Fetch.continueRequest', { requestId }))); await p.cdp('Fetch.disable') } }
 }
-/** A file the app saves lands in window.__saved instead of the downloads folder. */
-const CATCH_SAVES = `const click = HTMLAnchorElement.prototype.click
-HTMLAnchorElement.prototype.click = function () { if (!this.download) return click.call(this); fetch(this.href).then(r => r.text()).then(t => { window.__saved = t }) }`
-async function saved(p: Page): Promise<string> {
-  await p.until('window.__saved', 'a saved file')
-  return p.js('const t = window.__saved; window.__saved = undefined; return t')
+/** Exercise the browser’s paste event, including the no-click submission path. */
+async function pasteIntoBatch(p: Page, text: string) {
+  await p.js(`const clipboardData = new DataTransfer(); clipboardData.setData('text/plain', ${JSON.stringify(text)});
+    document.querySelector('textarea[aria-label="Paste a link or signature"]').dispatchEvent(new ClipboardEvent('paste', {clipboardData, bubbles: true, cancelable: true}))`)
 }
 const here = (p: Page): Promise<string> => p.js('return location.href')
 /** A browser that won't store link signatures (a full or locked-down storage); everything else it stores as usual. */
@@ -108,20 +106,22 @@ test.skipIf(!enabled)('signatures by link: composed without the service, signed 
     const p = await chrome.page()
     if (noStore) await p.cdp('Page.addScriptToEvaluateOnNewDocument', { source: NO_SIG_STORE })
     await p.go(link)
-    await p.until(`document.querySelector('.signing-note') && document.querySelector('textarea[aria-label="Paste signed links"]')`, 'how signatures are shared')
-    expect(await p.text()).toContain('Nothing goes to the Safe service')
-    expect(await p.text()).not.toMatch(/known here/) // nothing signed here yet, so nothing to send on
+    await p.until(`document.querySelector('.signing-note') && document.querySelector('textarea[aria-label="Paste a link or signature"]')`, 'how signatures are shared')
+    expect(await p.js("return document.querySelector('.signing-note').open")).toBe(false)
+    expect(await p.text()).not.toContain('Save signed batch')
+    expect(await p.js("return document.querySelector('.signature-count')?.textContent.includes('0 signatures')")).toBe(true)
     await connect(p, a)
     const entries = await p.js('return history.length')
     await p.click('Sign 3')
     await p.until(`/Signed all 3/.test(document.body.innerText)`, 'three signatures')
     // Beside the result: what's known here, and that the page's address holds it, in place of the link opened.
     const text = await p.text()
-    expect(text).toContain("3 signatures known here. This page's address holds them all")
-    if (noStore) expect(text).toContain("This browser won't keep them")
+    expect(text).toContain('3 signatures')
+    if (noStore) expect(text).toContain('Storage unavailable')
     await p.until(`location.href !== ${JSON.stringify(link)}`, 'the signatures in the address bar')
     expect(await p.js('return history.length')).toBe(entries)
-    await p.click('Copy signed link')
+    await p.until(`document.querySelector('button[aria-label="Copy link"]:not(:disabled)')`, 'a copyable link')
+    await p.js(`document.querySelector('button[aria-label="Copy link"]').click()`)
     const signed = await p.copied()
     expect(signed).toBe(await here(p))
     return { p, signed }
@@ -142,16 +142,13 @@ test.skipIf(!enabled)('signatures by link: composed without the service, signed 
     const p = await chrome.page()
     await p.go(open)
     await p.until(p.button('Connect wallet'), 'no wallet')
-    await p.until(`/Added 3 signatures/.test(document.body.innerText)`, 'the link\'s signatures')
     await counts(p, ['1/2', '1/2', '1/3'])
-    // Said as the Safes stand once read, not as they stood mid-read.
-    await p.until(`document.querySelector('.merge-note')?.innerText.includes('1 of 2 on Chain ${ONE}, Chain ${TWO}; 1 of 3 on Chain ${THREE}')`, 'the note with the counts')
-    await p.type('textarea[aria-label="Paste signed links"]', `Signed: ${then}`)
-    await p.click('Add')
+    // Opening a link shows its count without narrating the initial import.
+    expect(await p.js("return document.querySelector('.merge-note')?.textContent ?? ''")).toBe('')
+    await pasteIntoBatch(p, `Signed: ${then}`)
     await p.until(`/Added 3 signatures/.test(document.body.innerText) && !/1\\/2/.test(document.body.innerText)`, 'the pasted signatures')
     // The same link again adds nothing.
-    await p.type('textarea[aria-label="Paste signed links"]', then)
-    await p.click('Add')
+    await pasteIntoBatch(p, then)
     await p.until(`/Already included/.test(document.body.innerText)`, 'nothing added twice')
     return p
   }
@@ -160,15 +157,15 @@ test.skipIf(!enabled)('signatures by link: composed without the service, signed 
   await counts(coordinator, ['ready to execute', 'ready to execute', '2/3'])
   // Another batch's link is turned away.
   const other: Batch = { ...batch, txs: batch.txs.slice(0, 2) }
-  await coordinator.type('textarea[aria-label="Paste signed links"]', `${app}#${await encodeBatch(other)}.${a0.signed.slice(a0.signed.lastIndexOf('.') + 1)}`)
-  await coordinator.click('Add')
+  await coordinator.type('textarea[aria-label="Paste a link or signature"]', `${app}#${await encodeBatch(other)}.${a0.signed.slice(a0.signed.lastIndexOf('.') + 1)}`)
+  await coordinator.js("document.querySelector('textarea[aria-label=\"Paste a link or signature\"]').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}))")
   await coordinator.until(`/That link is for a different batch/.test(document.body.innerText)`, 'the other batch refused')
   // Still without a wallet, the coordinator copies one link with both; a browser that has never seen the batch opens it.
-  await coordinator.click('Copy signed link')
+  await coordinator.click('Copy link')
   const merged = await coordinator.copied()
   const executor = await chrome.page()
   await executor.go(merged)
-  await executor.until(`/Added 6 signatures/.test(document.body.innerText)`, 'the merged link\'s signatures')
+  await executor.until(`document.querySelector('.signature-count')?.innerText.includes('6 signatures')`, 'the merged link\'s signatures')
   await counts(executor, ['ready to execute', 'ready to execute', '2/3'])
 
   // Only the two Safes at their threshold execute, by an account that owns neither.
@@ -187,7 +184,7 @@ test.skipIf(!enabled)('approvals on-chain: per-chain counts from each Safe, noth
   // A0 approves on both chains; the second chain holds its block back, so that approval is still on its way.
   const p0 = await chrome.page()
   await p0.go(link)
-  await p0.until(`/public and stays on-chain/.test(document.querySelector('.signing-note')?.innerText)`, 'what an approval costs')
+  await p0.until(`/public and costs gas/.test(document.querySelector('.signing-note')?.textContent)`, 'what an approval costs')
   await connect(p0, A0)
   await anvil(TWO, 'evm_setAutomine', [false])
   await p0.click('Approve 2')
@@ -254,7 +251,7 @@ test.skipIf(!enabled)('an ordinary link with the same transactions as a link bat
   await connect(signedHere, A0)
   await signedHere.click('Sign 1')
   await signedHere.until(`/Signed all 1/.test(document.body.innerText)`, 'a link signature')
-  await signedHere.click('Copy signed link')
+  await signedHere.click('Copy link')
   const signed = await signedHere.copied()
   expect(sb.service.requests).toEqual([])
   const ordinary: Batch = { title: 'T', created: Date.now(), txs: [tx], labels: {}, src: null }, plain = await encodeBatch(ordinary)
@@ -439,13 +436,13 @@ test.skipIf(!enabled)('composing: a link draft asks Sourcify nothing until someo
 /** A transaction that does nothing but take the Safe's nonce: `to` tells two of them apart. */
 const noop = async (chainId: number, to: Address = sb.team): Promise<Tx> => ({ chainId, safe: sb.team, nonce: (await readSafe(chainId, sb.team)).nonce, to, value: '0', data: '0x', operation: 0 })
 const addLinks = async (p: Page, text: string, says: string) => {
-  await p.type('textarea[aria-label="Paste signed links"]', text)
-  await p.click('Add')
+  await pasteIntoBatch(p, text)
   await p.until(`document.querySelector('.merge-note')?.innerText.includes(${JSON.stringify(says)})`, `"${says}"`)
 }
-/** Copy signed link copies what the address bar holds. */
+/** Copy link copies what the address bar holds. */
 async function copyLinkOf(p: Page) {
-  await p.click('Copy signed link')
+  await p.until(`document.querySelector('button[aria-label="Copy link"]:not(:disabled)')`, 'a copyable link')
+  await p.js(`document.querySelector('button[aria-label="Copy link"]').click()`)
   const copied = await p.copied()
   expect(copied).toBe(await here(p))
   return copied
@@ -497,12 +494,12 @@ test.skipIf(!enabled)('equal participants: each address bar holds every signatur
   await bob.go(link)
   await sign(bob, A1, 2)
   const bobLink = await copyLinkOf(bob)
-  await addLinks(bob, aliceLink, `Added 2 signatures from ${short(A0.address)} · 2 of 2 on Chain ${TWO}; 2 of 3 on Chain ${THREE}`)
+  await addLinks(bob, aliceLink, 'Added 2 signatures')
   await addLinks(bob, aliceLink, 'Already included')
-  await addLinks(bob, `Here: ${withCarol}`, `Added ${short(A4.address)}'s signature · 3 of 3 on Chain ${THREE}`)
+  await addLinks(bob, `Here: ${withCarol}`, 'Added 1 signature')
   const all = await copyLinkOf(bob)
   // Alice adds Bob's own link in her stale page: the same signatures, in another order, make the same link; her other tab follows.
-  await addLinks(alice, bobLink, `Added 2 signatures from ${short(A1.address)}`)
+  await addLinks(alice, bobLink, 'Added 2 signatures')
   expect(await here(alice)).toBe(all)
   await tab.until(`location.href === ${JSON.stringify(all)}`, 'the other tab with every signature')
   // A link cut short is refused, and nothing held is lost.
@@ -536,7 +533,45 @@ test.skipIf(!enabled)('equal participants: each address bar holds every signatur
   expect(sb.service.requests).toEqual([])
 }, 180_000)
 
-test.skipIf(!enabled)('a batch too long for the address bar travels as a file: opened in a clean browser, signed, saved, and added to a stale page', async () => {
+test.skipIf(!enabled)('paste waits for owner reads without blocking a peer link or replacing newer input', async () => {
+  const tx = await noop(TWO, A0.address), hash = safeTxHash(tx)
+  const batch: Batch = { title: 'Paste', created: Date.now(), txs: [tx], labels: {}, src: null, signing: 'link' }
+  const link = `${app}#${await encodeBatch(batch)}`
+  const raw = await A0.sign({ hash }), peer = await A1.sign({ hash })
+  const peerLink = link + '.' + encodeSigs(batch, [{ i: 0, owner: A1.address, sig: peer }])
+  const p = await chrome.page(), hold = await holdRpc(p, sb.rpc[TWO])
+  const field = 'textarea[aria-label="Paste a link or signature"]'
+  try {
+    await p.go(link)
+    await p.until(`document.querySelector('${field}')`, 'the paste field')
+    await pasteIntoBatch(p, raw)
+    await p.until(`document.querySelector('.merge-note')?.textContent.includes('Checking Safe owners')`, 'waiting for Safe owners')
+    await addLinks(p, peerLink, 'Added 1 signature')
+    expect(await p.js(`return document.querySelector('${field}').value`)).toBe('')
+    await pasteIntoBatch(p, 'bad input')
+    await p.until("document.querySelector('.merge-note.bad')", 'invalid paste feedback')
+    await hold.release()
+    await p.until("document.querySelector('.signature-count')?.textContent.includes('2 of 2')", 'the original paste synced automatically')
+    expect(await p.js(`return document.querySelector('${field}').value`)).toBe('bad input')
+    expect(await p.js("return !!document.querySelector('.merge-note.bad')")).toBe(true)
+    await p.type(field, raw)
+    await p.js("document.querySelector('[aria-label=\"Sync signatures\"]').click()")
+    await p.until("document.querySelector('.merge-note')?.textContent === 'Already included'", 'the text submitted with the arrow')
+    expect(await p.js(`return document.querySelector('${field}').value`)).toBe('')
+    await p.js(`const el = document.querySelector('${field}'); el.value = ${JSON.stringify(peerLink)};
+      el.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: el.value, bubbles: true }))`)
+    await p.until(`document.querySelector('${field}').value === '' && document.querySelector('.merge-note')?.textContent === 'Already included'`, 'a phone keyboard clipboard insertion')
+    // The manual clipboard fallback stays alongside its own explanation and can be dismissed.
+    await p.js("navigator.clipboard.writeText = async () => { throw new Error('Clipboard denied') }")
+    await p.click('Copy link')
+    await p.until("document.querySelector('textarea[aria-label=\"Text to copy\"]')", 'the manual clipboard fallback')
+    expect(await p.js("return document.querySelector('textarea[aria-label=\"Text to copy\"]').value")).toBe(await here(p))
+    await p.js("document.querySelector('[aria-label=\"Dismiss manual copy\"]').click()")
+    expect(await p.js("return !!document.querySelector('textarea[aria-label=\"Text to copy\"]')")).toBe(false)
+  } finally { await p.cdp('Fetch.disable') }
+}, 60_000)
+
+test.skipIf(!enabled)('a legacy file too large for the address bar shares its complete link or raw signature through the clipboard', async () => {
   // A proposer's note no link can hold: random, so it doesn't compress.
   const note = Array.from(crypto.getRandomValues(new Uint8Array(75_000)), b => b.toString(16).padStart(2, '0')).join('')
   const batch: Batch = { title: 'Long', created: Date.now(), txs: [await noop(TWO, A0.address)], labels: {}, src: { note }, signing: 'link' }
@@ -544,7 +579,11 @@ test.skipIf(!enabled)('a batch too long for the address bar travels as a file: o
   const unsigned = file('unsigned.txt', fileText(`${app}#${await encodeBatch(batch)}`))
   const open = async (path: string, noSignatureStorage = false) => {
     const p = await chrome.page()
-    await p.cdp('Page.addScriptToEvaluateOnNewDocument', { source: CATCH_SAVES + (noSignatureStorage ? '\n' + NO_SIG_STORE : '') })
+    if (noSignatureStorage) await p.cdp('Page.addScriptToEvaluateOnNewDocument', { source: NO_SIG_STORE + `
+      for (const key of ['replaceState', 'pushState']) {
+        const original = history[key].bind(history)
+        history[key] = (...args) => { if (String(args[2]).length > 65536) throw new Error('URL too long'); return original(...args) }
+      }` })
     await p.go(app)
     await p.upload('input[type=file]', path)
     await p.until(`document.querySelector('.fingerprint')?.textContent === ${JSON.stringify(batchId(batch))}`, 'the batch from its file')
@@ -553,21 +592,30 @@ test.skipIf(!enabled)('a batch too long for the address bar travels as a file: o
   const stale = await open(unsigned)
   const signer = await open(unsigned, true)
   expect(await here(signer)).toBe(app) // too long for the address bar, which says so
-  expect(await signer.text()).toContain("The address bar can't hold this batch")
+  expect(await signer.text()).toContain('Address bar out of date')
   await connect(signer, A0)
   await signer.click('Sign 1')
   await signer.until(`/Signed all 1/.test(document.body.innerText)`, 'signed')
-  expect(await signer.text()).toContain("1 signature known here. The address bar can't hold them: share them with Save signed batch, and open that file again after a reload.")
-  expect(await signer.js(`return !${signer.button('Copy signed link')}`)).toBe(true)
+  expect(await signer.text()).toContain('Storage unavailable')
   await signer.js(`document.querySelector('button[aria-label="Settings"]').click()`)
   await signer.js(`document.querySelector('button[aria-label="Close settings"]').click()`)
-  await signer.until(`document.querySelector('.fingerprint')?.textContent === ${JSON.stringify(batchId(batch))} && /1 signature known here/.test(document.body.innerText)`, 'the same file and its in-memory signature after Settings')
-  await signer.click('Save signed batch')
-  const signed = file('signed.txt', await saved(signer))
-  // Added to the page still open on the unsigned file, and opened in a browser that never saw the batch.
-  await stale.upload('input[type=file]', signed)
-  await stale.until(`document.querySelector('.merge-note')?.innerText.includes(${JSON.stringify(`Added ${short(A0.address)}'s signature · 1 of 2 on Chain ${TWO}`)})`, 'the file merged')
-  const clean = await open(signed)
+  await signer.until(`document.querySelector('.fingerprint')?.textContent === ${JSON.stringify(batchId(batch))} && document.querySelector('.signature-count')?.textContent.includes('1 of 2')`, 'the batch and its signature after Settings')
+  await signer.click('Copy signature')
+  const raw = await signer.copied()
+  expect(raw).toMatch(/^0x[0-9a-f]{130}$/i)
+  await counts(stale, ['0/2'])
+  await addLinks(stale, raw, 'Added 1 signature')
+  await counts(stale, ['1/2'])
+  await addLinks(stale, raw, 'Already included')
+  expect((await here(stale)).length).toBeGreaterThan(65_536)
+  await signer.click('Copy link')
+  const full = await signer.copied()
+  expect(full.length).toBeGreaterThan(65_536)
+  const clean = await chrome.page()
+  await clean.go(full)
   await counts(clean, ['1/2'])
+  const legacy = await open(file('signed.txt', fileText(full)))
+  await counts(legacy, ['1/2'])
+  await addLinks(clean, fileText(full), 'Already included')
   expect(sb.service.requests).toEqual([])
 }, 120_000)

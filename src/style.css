@@ -263,6 +263,31 @@ tr.details td { background: var(--bg); cursor: auto; }
 
 /* How approvals are collected: chosen at Build Txn and Review, and said on a link batch's page */
 .signing { display: grid; gap: 4px; }
-.signing-note { border-left: 3px solid var(--accent); padding: 2px 10px; }
+.signing-note { color: var(--muted); font-size: 13px; }
+.signing-note summary { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-weight: 600; list-style: none; }
+.signing-note summary::-webkit-details-marker { display: none; }
+.signing-note summary:hover, .signing-note[open] summary { color: var(--fg); }
+.signing-note summary svg:last-child { width: 13px; height: 13px; }
+.signing-note p { margin: 5px 0 0; max-width: 60ch; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.share-icon { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.signature-panel { display: grid; gap: 10px; min-width: 0; }
+.signature-tools, .signature-count, .signature-copy { display: flex; align-items: center; gap: 8px; }
+.signature-tools { justify-content: space-between; flex-wrap: wrap; }
+.signature-count > svg { color: var(--muted); }
+.signature-copy { gap: 4px; flex-wrap: wrap; }
+.signature-count .refresh-sigs { padding: 3px 6px; }
+.signature-input { display: flex; align-items: center; gap: 8px; padding: 0 8px 0 11px; background: var(--bg); border: 1px solid var(--line); border-radius: 7px; color: var(--muted); }
+.signature-input:focus-within { border-color: var(--accent); }
+.signature-input textarea { min-width: 0; flex: 1; height: 38px; padding: 8px 0; margin: 0; border: 0; background: transparent; resize: none; font: inherit; white-space: pre; overflow: hidden; }
+.signature-input textarea:focus { outline: none; }
+.signature-input .submit-sigs { padding: 5px; }
+.sync-status { color: var(--muted); }
+.sync-status:empty { display: none; }
+@media (max-width: 480px) { .signature-tools { gap: 5px; } .signature-copy button { padding: 7px 8px; } }
+@media (pointer: coarse) {
+  .signature-tools .refresh-sigs, .signature-input .submit-sigs { min-width: 40px; min-height: 40px; justify-content: center; }
+  .signature-input textarea { font-size: 16px; height: 42px; }
+}
 /* A batch file picked from a link-like label */
 .file-link { cursor: pointer; }

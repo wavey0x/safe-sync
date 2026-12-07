@@ -6,10 +6,13 @@ import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { concat, createWalletClient, encodeFunctionData, http, keccak256, pad, publicActions, toHex, type Address, type Hex } from 'viem'
 import {
   batchId, batchKey, client, config, decodeBatch, encodeBatch, execData, executedAt, executionOutcome, MAX_LINK, normalizeSig, pack, packSigs, parseActions, prepareTarget, readSafe,
-  SAFE_ABI, safeTxHash, unpack, walletTypedData, ZERO, type Batch, type Tx,
+  SAFE_ABI, safeTxHash, sigOwner, unpack, walletTypedData, ZERO, type Batch, type Tx,
 } from '../src/safe'
 import * as svc from '../src/service'
-import { approvals, approveData, approvedSig, BUNDLE, encodeSigs, fileText, findSigned, keepOwners, MAX_ITEMS, MAX_SIGS, mergeSigs, readFile, signaturesFor, type Held, type Merge, type Proof } from '../src/sharing'
+import {
+  approvals, approveData, approvedSig, BUNDLE, encodeSigs, fileText, findSigned, keepOwners, MAX_ITEMS, MAX_MATCH, MAX_SIGS, mergeSigs, rawSignatureText, readFile, signaturesFor,
+  type Held, type Merge, type Proof,
+} from '../src/sharing'
 import { ACCOUNTS, SIMPLE_CHAIN_IDS, startSandbox, type Sandbox } from './sandbox'
 
 type Account = (typeof ACCOUNTS)[number]
@@ -51,6 +54,10 @@ test('what a link or a paste may hold is bounded', async () => {
   await expect(unpack('not+base64/url')).rejects.toThrow('Not a Safe Sync link')
   expect(() => findSigned(Array.from({ length: MAX_ITEMS + 1 }, () => `${BUNDLE}AAAA`).join('\n'))).toThrow(`At most ${MAX_ITEMS}`)
   expect(() => findSigned('x'.repeat(MAX_LINK * 4 + 1))).toThrow('too much')
+  // Raw signatures, however many, are one item among the links.
+  const bundles = (n: number) => Array.from({ length: n }, () => `${BUNDLE}AAAA`).join('\n')
+  expect(findSigned(`${bundles(MAX_ITEMS - 1)}\n0x${'11'.repeat(64)}1b`)).toHaveLength(MAX_ITEMS)
+  expect(() => findSigned(`${bundles(MAX_ITEMS)}\n0x${'11'.repeat(64)}1b`)).toThrow(`At most ${MAX_ITEMS}`)
   const link = { ...base, signing: 'link' as const }
   const many = await pack(JSON.stringify({ k: batchKey(link), s: Array.from({ length: MAX_SIGS + 1 }, () => [0, `0x${'11'.repeat(65)}`]) }))
   await expect(signaturesFor(link, { sigs: many })).rejects.toThrow('not readable')
@@ -114,6 +121,213 @@ test("only the Safe's own event for this hash says it executed", () => {
   expect(outcome('success', { ...event('ExecutionSuccess', hash), data: hash })).toBe('unknown')
 })
 
+// ---------------------------------------------------------------- raw signatures
+
+const rawBatch: Batch = { ...base, signing: 'link', txs: [tx(1), tx(10), tx(1), tx(1, 1)] } // rows 0 and 2 are the same transaction
+const rawHashes = rawBatch.txs.map(safeTxHash), both = rawBatch.txs.map(() => [A0.address, A1.address])
+const sigOf = async (i: number, who: Account, how = sign) => (await how(rawBatch.txs[i], who)).toLowerCase() as Hex
+const pairs = (xs: [number, Hex][]) => xs.map(([i, s]) => `${i}:${s.toLowerCase()}`).sort()
+const proofsOf = (held: Held[]) => held.flatMap((h, i) => [...h.values()].map(x => ({ i, ...x })))
+
+test('raw signatures copied from a batch read back exactly: one alone, more each after its safeTxHash', async () => {
+  const proofs: Proof[] = []
+  for (const i of rawBatch.txs.keys()) for (const who of [A0, A1]) proofs.push({ i, owner: who.address, sig: await sigOf(i, who) })
+  const text = rawSignatureText(rawBatch, proofs), lines = text.split('\n')
+  // Three distinct transactions, two owners each: rows 0 and 2 share a hash, so their signature travels once.
+  expect(lines).toHaveLength(6)
+  expect(new Set(lines).size).toBe(6)
+  for (const l of lines) expect(l).toMatch(/^0x[0-9a-f]{64} 0x[0-9a-f]{130}$/)
+  expect(lines.map(l => l.split(' ')[0])).toEqual([0, 0, 1, 1, 3, 3].map(i => rawHashes[i].toLowerCase()))
+  expect(rawSignatureText(rawBatch, [...proofs].reverse())).toBe(text)
+
+  // Read back: one item, every signature on its row and both identical rows, with or without any owner read.
+  const items = findSigned(text), want = pairs(proofs.map(p => [p.i, p.sig]))
+  expect(items).toHaveLength(1)
+  expect(pairs(await signaturesFor(rawBatch, items[0]))).toEqual(want)
+  expect(pairs(await signaturesFor(rawBatch, items[0], both))).toEqual(want)
+  // Merged, they count where owners are read and wait where they aren't, as a signed link's do; copied again, the same text.
+  const held: Held[] = rawBatch.txs.map(() => new Map())
+  const m = await mergeSigs(rawHashes, [both[0], undefined, both[2], both[3]], held, await signaturesFor(rawBatch, items[0]))
+  expect([m.added.length, m.duplicate, m.notOwner, m.invalid, m.pending]).toEqual([8, 0, 0, 0, 2])
+  expect(rawSignatureText(rawBatch, proofsOf(held))).toBe(text)
+  // Line endings, blank lines and the whole text twice change nothing.
+  expect(pairs(await signaturesFor(rawBatch, findSigned(`\r\n${text.replaceAll('\n', '\r\n')}\r\n\r\n${text}\n`)[0]))).toEqual(want)
+  expect(findSigned(`${text}\n${text}`)[0].raw).toHaveLength(6)
+
+  // One signature: its hex alone. It's matched by recovering to a current owner, and both identical rows take it.
+  const one = rawSignatureText(rawBatch, [proofs[0]])
+  expect(one).toBe(proofs[0].sig)
+  expect(pairs(await signaturesFor(rawBatch, findSigned(one)[0], both))).toEqual(pairs([[0, one as Hex], [2, one as Hex]]))
+  // The same for its identical row: one signature, one line.
+  expect(rawSignatureText(rawBatch, [proofs[0], { ...proofs[0], i: 2 }])).toBe(one)
+  // eth_sign keeps its own v (31 or 32), and an owner who signed a row twice is copied once, the lower in hex.
+  const eth = await sigOf(3, A1, ethSign)
+  expect(['1f', '20']).toContain(eth.slice(-2))
+  expect(await signaturesFor(rawBatch, findSigned(`  ${eth}\t`)[0], both)).toEqual([[3, eth]])
+  const twice = [proofs[7], { ...proofs[7], sig: eth }]
+  expect(rawSignatureText(rawBatch, twice)).toBe([proofs[7].sig, eth].sort()[0])
+  expect(rawSignatureText(rawBatch, [...twice].reverse())).toBe([proofs[7].sig, eth].sort()[0])
+  // A few in a message, one per line or after a word: each finds its own row.
+  const note = `Here are ours:\n${proofs[1].sig}\nand mine ${eth}\nthanks`
+  expect(pairs(await signaturesFor(rawBatch, findSigned(note)[0], both))).toEqual(pairs([[0, proofs[1].sig], [2, proofs[1].sig], [3, eth]]))
+  expect(rawSignatureText(rawBatch, [])).toBe('')
+  // What can't be copied isn't: a row this batch doesn't have, or a marker that isn't a signature.
+  expect(() => rawSignatureText(rawBatch, [{ ...proofs[0], i: 4 }])).toThrow()
+  expect(() => rawSignatureText(rawBatch, [{ ...proofs[0], sig: approvedSig(A0.address) }])).toThrow()
+})
+
+test('as many raw signatures as a batch holds copy and read back in one paste, past the limit on links', async () => {
+  // Lines with their safeTxHash aren't recovered when read, so made-up signatures serve: distinct owners on two rows.
+  const two: Batch = { ...base, signing: 'link' }
+  const fake = (n: number): Proof => ({ i: n % 2, owner: `0x${(n + 1).toString(16).padStart(40, '0')}` as Address, sig: `0x${(n + 1).toString(16).padStart(128, '0')}1b` as Hex })
+  const proofs = Array.from({ length: MAX_SIGS }, (_, n) => fake(n))
+  expect(MAX_SIGS).toBeGreaterThan(MAX_ITEMS)
+  const text = rawSignatureText(two, proofs)
+  expect(text.split('\n')).toHaveLength(MAX_SIGS)
+  const items = findSigned(text)
+  expect(items).toHaveLength(1)
+  expect(pairs(await signaturesFor(two, items[0]))).toEqual(pairs(proofs.map(p => [p.i, p.sig])))
+  // One more is refused on both sides.
+  expect(() => rawSignatureText(two, [...proofs, fake(MAX_SIGS)])).toThrow(`More than ${MAX_SIGS}`)
+  expect(() => findSigned(rawSignatureText(two, [...proofs.slice(1), fake(MAX_SIGS)]) + `\n${rawSignatureText(two, proofs.slice(0, 2))}`)).toThrow(`At most ${MAX_SIGS} signatures`)
+})
+
+test('text that only looks like a raw signature is refused, saying where; nothing in a link is taken for one', async () => {
+  const s = await sigOf(0, A0), h = rawHashes[0].toLowerCase() as Hex
+  const refused: [string, string][] = [
+    [s.slice(0, -2), 'has 128 hex digits, not 130'], // a byte short
+    [s.slice(0, -1), 'has 129 hex digits'],
+    [`${s}00`, 'has 132 hex digits'], // run on
+    [`${s}${s.slice(2)}`, 'has 260 hex digits'], // two run together
+    [`my signature: ${s.slice(0, -2)} thanks`, 'has 128 hex digits'], // cut short, in a sentence
+    [`${s}zz`, "isn't a signature on its own"], // stuck to other text
+    [`sig=${s}`, 'on its own'],
+    [`"${s}",`, 'on its own'],
+    [s.slice(2), 'on its own'], // no 0x
+    [`https://example.com/approve/${s}`, 'on its own'], // inside a link that isn't Safe Sync's
+    [h, 'needs its signature after it'], // a safeTxHash alone
+    [`${h} ${h} ${s}`, 'needs its signature after it'],
+    [`${h.slice(0, -1)} ${s}`, 'has 63 hex digits'], // a hash cut short before its signature
+    [`for ${h.slice(0, -1)} ${s}`, "isn't a safeTxHash"],
+    [`${A0.address} ${s}`, 'has 40 hex digits'], // a line of hex is signatures only
+    [approvedSig(A0.address), 'v = 1, an approved-hash marker, not a signature. Ask the signer to use Copy link'],
+    [concat([pad(A0.address), pad('0x41'), '0x00']), 'v = 0, a contract-signature marker'],
+    [`${s.slice(0, -2)}01`, 'v = 1, an approved-hash marker'], // a wallet's recovery id isn't guessed at
+    [`${s.slice(0, -2)}1d`, 'v = 29, not a Safe owner signature'],
+    [`${s.slice(0, -2)}25`, 'v = 37'], // EIP-155 style
+    [`one\n\nthree ${s.slice(0, -2)}`, 'Line 3: '],
+  ]
+  for (const [text, why] of refused) expect(() => findSigned(text), text).toThrow(why)
+
+  // Words that aren't signatures stay words: addresses, hashes, selectors, anchors and issue numbers.
+  expect(findSigned(`Signed by ${A0.address} for ${h}: call 0xa9059cbb, nonce 0x0. See https://github.com/o/r#readme and #2. Or #3.`)).toEqual([])
+  // A hash before a signature in a sentence binds it; after a colon it doesn't, and the signature stands alone.
+  expect(findSigned(`for ${h} ${s} from A0`)).toEqual([{ raw: [{ hash: h, sig: s, line: 1 }] }])
+  expect(findSigned(`for ${h}: ${s}`)).toEqual([{ raw: [{ sig: s, line: 1 }] }])
+  expect(findSigned(`${h} ${s}\n${s}\n${s.toUpperCase().replace('0X', '0x')}`)[0].raw).toHaveLength(2)
+
+  // A signed link carries its signatures inside: whatever hex is around it in the link isn't read as raw.
+  const batch = await encodeBatch(rawBatch), sigs = encodeSigs(rawBatch, [{ i: 0, owner: A0.address, sig: s }])
+  expect(findSigned(`https://app.example/?ref=${s}#${batch}.${sigs}`)).toEqual([{ batch, sigs }])
+  // An unsigned link, whole or from the #: checked as this batch, with nothing to add; another batch's is refused.
+  for (const link of [`https://app.example/#${batch}`, `#${batch}`, `(https://app.example/#${batch}).`]) {
+    const items = findSigned(link)
+    expect(items).toEqual([{ batch }])
+    expect(await signaturesFor(rawBatch, items[0])).toEqual([])
+  }
+  const unrelated = await encodeBatch({ ...rawBatch, txs: [tx(1, 9)] })
+  await expect(signaturesFor(rawBatch, findSigned(`https://app.example/#${unrelated}`)[0])).rejects.toThrow('different batch')
+  await expect(signaturesFor(rawBatch, findSigned(`https://app.example/#${batch.slice(0, -20)}`)[0])).rejects.toThrow('not a valid batch')
+  // A link and raw signatures together: each its own item.
+  expect(findSigned(`https://app.example/#${batch}\n${s}`)).toEqual([{ batch }, { raw: [{ sig: s, line: 2 }] }])
+
+  // As chat and markdown wrap a link, it reads the same.
+  const url = `https://app.example/#${batch}.${sigs}`
+  for (const wrapped of [`(${url}).`, `<${url}>`, `"${url}",`, `[signed](${url})`, `${url},`, `${url}!`, `**${url}**`, `'${url}';`]) {
+    expect(findSigned(`Here: ${wrapped} thanks`), wrapped).toEqual([{ batch, sigs }])
+  }
+  expect(findSigned(`("${BUNDLE}${sigs}")`)).toEqual([{ sigs }])
+  // Cut short or run on, it's refused, not read as an unsigned link or as the part that was whole.
+  const broken: [string, string][] = [
+    [`https://app.example/#${batch}.`, 'Line 1: that link is cut off. Paste it exactly as copied'], // an empty signatures part
+    [`see #${batch}. thanks`, 'cut off'],
+    [`${url}.`, 'has "." after it'], // a period straight after a link would read as one more part
+    [`${url}.extra`, 'has ".extra" after it. Paste it exactly as copied'],
+    [`${url}!garbage`, 'has "!garbage" after it'],
+    [`${url}#${batch}`, 'after it'], // two links run together
+    [`(${url}).x`, 'has ").x" after it'],
+    [`${url}&utm=1`, 'has "&utm=1" after it'],
+    [`ok\n${BUNDLE}`, 'Line 2: that link is cut off'],
+    [`${BUNDLE}${sigs}.more`, 'has ".more" after it'],
+  ]
+  for (const [text, why] of broken) expect(() => findSigned(text), text).toThrow(why)
+})
+
+test('a raw signature alone binds only where it recovers to a current owner, for one safeTxHash; anything else is refused, saying why', async () => {
+  const s0 = await sigOf(0, A0), s1 = await sigOf(1, A1), outsider = await sigOf(1, OUTSIDER)
+  const read = (text: string, owners?: (Address[] | undefined)[], b = rawBatch) => signaturesFor(b, findSigned(text)[0], owners)
+  // Another nonce, another Safe, someone who isn't an owner, an owner no longer on that Safe: nothing here takes it.
+  for (const t of [tx(1, 7), { ...tx(1), safe: OUTSIDER.address }]) await expect(read(await sign(t, A0), both)).rejects.toThrow("not a current owner's signature for this batch")
+  await expect(read(outsider, both)).rejects.toThrow("Line 1: not a current owner's signature for this batch. Check which batch it's for")
+  await expect(read(s1, [both[0], [A0.address], both[2], both[3]])).rejects.toThrow("not a current owner's signature")
+  // With its safeTxHash, a hash that isn't this batch's.
+  await expect(read(`${safeTxHash(tx(1, 7))} ${s0}`, both)).rejects.toThrow("Line 1: that safeTxHash isn't in this batch")
+
+  // Owners not read: alone, it isn't placed, and the message says what to ask for instead. That holds when the one
+  // transaction it does match is read and another isn't: an unread Safe might be the one it was for.
+  const waiting = "Line 1: a signature on its own can't be matched until every Safe's owners are read. Ask the signer to use Copy link"
+  await expect(read(s0)).rejects.toThrow(waiting)
+  await expect(read(s0, rawBatch.txs.map(() => undefined))).rejects.toThrow(waiting)
+  await expect(read(s0, [both[0], undefined, both[2], both[3]])).rejects.toThrow(waiting) // a known match, an unknown other hash
+  await expect(read(s0, [both[0], both[1], both[2], undefined])).rejects.toThrow(waiting)
+  await expect(read(s1, [both[0], undefined, both[2], both[3]])).rejects.toThrow(waiting)
+  // An identical row not read is the same transaction: its read twin vouches for the one hash they share.
+  expect(pairs(await read(s0, [both[0], both[1], undefined, both[3]]))).toEqual(pairs([[0, s0], [2, s0]]))
+  // With its safeTxHash it's bound already, and waits for the owner check like a signed link's.
+  expect(await read(`${rawHashes[1]} ${s1}`)).toEqual([[1, s1]])
+  expect(await read(`${rawHashes[1]} ${s1}`, [both[0], undefined, both[2], undefined])).toEqual([[1, s1]])
+  expect(await read(`${rawHashes[1]} ${outsider}`, both)).toEqual([[1, outsider]]) // and mergeSigs counts it not an owner's
+
+  // Everything binds or nothing does: one bad line refuses the paste, naming it.
+  await expect(read(`${s0}\n${outsider}`, both)).rejects.toThrow('Line 2: ')
+  await expect(read(`${s0}\n${outsider}\n${await sigOf(3, OUTSIDER)}`, both)).rejects.toThrow('Lines 2, 3: ')
+  // A signature that recovers to an owner over two transactions here can't be placed.
+  const shadow = (await sigOwner(rawHashes[1], s0))!
+  await expect(read(s0, [both[0], [...both[1], shadow], both[2], both[3]])).rejects.toThrow('matches owners on more than one transaction. Ask the signer to use Copy link')
+  // Not a link batch.
+  await expect(read(s0, both, { ...rawBatch, signing: 'onchain' })).rejects.toThrow('Only a batch that shares signatures by link')
+})
+
+test('matching raw signatures is bounded: recoveries by MAX_MATCH, one signature too, and what identical rows bind by MAX_SIGS', async () => {
+  const read = (text: string, b: Batch, owners?: (Address[] | undefined)[]) => signaturesFor(b, findSigned(text)[0], owners)
+  const fakes = (n: number) => Array.from({ length: n }, (_, k) => `0x${(k + 1).toString(16).padStart(128, '0')}1b` as Hex)
+  // Many bare signatures against many transactions: refused before any recovery. Within the budget, one finds its row.
+  const wide: Batch = { ...rawBatch, txs: Array.from({ length: 50 }, (_, n) => tx(1, n)) }, wideOwners = wide.txs.map(() => [A0.address])
+  await expect(read(fakes(MAX_MATCH / 50 + 1).join('\n'), wide, wideOwners)).rejects.toThrow('Lines 1, 2 and 39 more: too many transactions here to match a signature on its own. Ask the signer to use Copy link')
+  const last = (await sign(wide.txs[49], A0)).toLowerCase() as Hex
+  expect(await read(last, wide, wideOwners)).toEqual([[49, last]])
+  // One signature against more transactions than the budget: refused too, though it is an owner's for the first.
+  const huge: Batch = { ...rawBatch, txs: Array.from({ length: MAX_MATCH + 1 }, (_, n) => tx(1, n)) }, hugeOwners = huge.txs.map(() => [A0.address])
+  const first = (await sign(huge.txs[0], A0)).toLowerCase() as Hex
+  await expect(read(first, huge, hugeOwners)).rejects.toThrow('too many transactions here')
+  // So one signature from so big a batch is copied with its safeTxHash, and reads back without any search.
+  const copied = rawSignatureText(huge, [{ i: 0, owner: A0.address, sig: first }])
+  expect(copied).toBe(`${safeTxHash(huge.txs[0]).toLowerCase()} ${first}`)
+  expect(await read(copied, huge)).toEqual([[0, first]])
+
+  // Identical rows take one signature each: up to MAX_SIGS rows in all, and past it refused before it's all built.
+  const same = (n: number): Batch => ({ ...rawBatch, txs: Array.from({ length: n }, () => tx(1)) })
+  const h = rawHashes[0].toLowerCase(), s0 = await sigOf(0, A0)
+  expect(await read(`${h} ${s0}`, same(MAX_SIGS))).toHaveLength(MAX_SIGS)
+  const over = `That binds more than ${MAX_SIGS} signatures, the most a batch holds`
+  await expect(read(`${h} ${s0}`, same(MAX_SIGS + 1))).rejects.toThrow(over)
+  await expect(read(s0, same(MAX_SIGS + 1), Array.from({ length: MAX_SIGS + 1 }, () => [A0.address]))).rejects.toThrow(over)
+  // MAX_SIGS lines on a thousand identical rows would be two million: refused at the first past the limit.
+  const lines = fakes(MAX_SIGS).map(s => `${h} ${s}`).join('\n')
+  await expect(read(lines, same(1000))).rejects.toThrow(over)
+  expect(await read(lines, same(1))).toHaveLength(MAX_SIGS)
+})
+
 // ---------------------------------------------------------------- on local chains
 
 const enabled = !!Bun.which('anvil')
@@ -150,7 +364,7 @@ afterAll(() => sb?.stop())
 /** What the app does with pasted text: each item checked against the batch, and its signatures merged into what's held. */
 async function paste(b: Batch, owners: (Address[] | undefined)[], held: Held[], text: string): Promise<Merge[]> {
   const out: Merge[] = []
-  for (const item of findSigned(text)) out.push(await mergeSigs(b.txs.map(safeTxHash), owners, held, await signaturesFor(b, item)))
+  for (const item of findSigned(text)) out.push(await mergeSigs(b.txs.map(safeTxHash), owners, held, await signaturesFor(b, item, owners)))
   return out
 }
 const counts = (ms: Merge[]) => ms.map(m => [m.added.length, m.duplicate, m.notOwner, m.invalid, m.pending])
@@ -177,6 +391,12 @@ test.skipIf(!enabled)('two copies of a link, signed apart and merged in either o
   expect(who(ab)).toEqual(who(ba))
   expect(who(both)).toEqual(who(ab))
   expect(who(ab)).toEqual(txs.map(() => [A0.address, A1.address].map(a => a.toLowerCase()).sort()))
+  // The same signatures copied as raw text and pasted into an empty page: the same owners on the same Safes. One bare
+  // signature finds its Safe by its signer.
+  const fromRaw = empty()
+  expect(counts(await paste(batch, owners, fromRaw, rawSignatureText(batch, ab.flatMap((h, i) => [...h.values()].map(x => ({ i, ...x }))))))).toEqual([[6, 0, 0, 0, 0]])
+  expect(who(fromRaw)).toEqual(who(ab))
+  expect(counts(await paste(batch, owners, empty(), await sign(txs[2], A1)))).toEqual([[1, 0, 0, 0, 0]])
 
   // The same link again, or the same owner's other proof, adds nothing.
   expect(counts(await paste(batch, owners, ab, fromA0))).toEqual([[0, 3, 0, 0, 0]])

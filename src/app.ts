@@ -13,7 +13,7 @@ import {
 } from './safe'
 import * as svc from './service'
 import {
-  approvals, approveData, approvedSig, BUNDLE, encodeSigs, fileText, findSigned, keepOwners, MAX_FILE, MAX_SIGS, mergeSigs, readFile, signaturesFor, type Held, type Merge, type SignedItem,
+  approvals, approveData, approvedSig, encodeSigs, rawSignatureText, findSigned, keepOwners, MAX_FILE, MAX_SIGS, mergeSigs, readFile, signaturesFor, type Held, type Merge, type SignedItem,
 } from './sharing'
 import * as verified from './verified'
 
@@ -102,11 +102,11 @@ const S = {
   batch: null as Batch | null, encoded: '', id: '', rows: [] as Row[], loadError: '', pasted: '', // encoded: the batch's part of its link, as opened
   // A link batch: whether the address bar holds every signature here ('behind': too long for it), whether it's updated yet
   // (not before the signatures it was opened with are merged), merges under way, and what the last one did.
-  bar: 'ok' as 'ok' | 'behind', urlReady: false, merging: 0, mergeNote: '' as string | (() => string), // a function: worded as the rows stand now
+  bar: 'ok' as 'ok' | 'behind', urlReady: false, merging: 0, mergeNote: '', mergeError: false,
   wallets: [] as Wallet[], provider: null as any, account: null as Address | null, walletMenu: false as false | MenuAt,
   delegations: {} as Record<string, DelegationLookup>, // keyed "account:chainId"
   signing: false, executing: false, waiting: false, current: null as Row | null, execQueue: [] as Row[], gas: {} as Record<string, Gas>, // gas keyed "account:safeTxHash"
-  open: new Set<string>(), notice: '', copied: '' as '' | 'yes' | 'failed',
+  open: new Set<string>(), notice: '', shareCopied: '', manualCopy: '', copied: '' as '' | 'yes' | 'failed',
   settings: settingsFrom(store.get('safesync:settings', {})), settingsOpen: !!history.state?.settings, settingsChanged: false, closing: false,
   edits: {} as Record<string, Edit>, chainQuery: '', customOnly: false, openChain: null as number | null, addingChain: null as number | null,
   // The proposers page: its Safes (from its link), and each one's proposers keyed "chainId:safe".
@@ -577,10 +577,9 @@ async function buildLink(): Promise<boolean> {
   S.link = link
   return true
 }
-/** Copies the link; the button itself says "Copied". A link too long to send is offered as a file instead. */
+/** Copies the link; the button itself says "Copied". */
 async function copyLink() {
   if (!(await buildLink())) return
-  if (S.link.length > MAX_URL) return void ((S.errors = ['This link is too long to send or open: Save batch file, and send the file.']), update())
   try {
     await navigator.clipboard.writeText(S.link)
     S.copied = 'yes'
@@ -600,12 +599,6 @@ async function copyLink() {
 // says who approved. What this browser sent and the chain hasn't confirmed yet is, so a reload goes on waiting for it
 // instead of approving twice.
 const sigKey = (r: { hash: Hex }) => `safesync:sig:${r.hash}`
-/** The batch as a file, for a link too long to send: it opens in Safe Sync like the link. */
-async function saveBatchFile() {
-  if (!(await buildLink())) return
-  const id = S.link.match(/#(.*)$/)?.[1]
-  saveFile(S.link, `safe-sync-${id ? batchId(await decodeBatch(id)) : 'batch'}.txt`)
-}
 const proofKey = (h: Hex, owner: string) => `safesync:link-proof:${h}:${owner}`
 const oldProofKey = (h: Hex) => `safesync:link-sig:${h}` // where an earlier version kept a link batch's signatures: still read
 /** Keeps a row's signatures in this browser. When it won't store them, the row says so: they're only in this page. */
@@ -666,7 +659,7 @@ async function openBatch(fragment: string, from: 'link' | 'file' = 'link') {
     if (my !== opened) return
     activeFile = from !== 'file' && !location.hash && typeof history.state?.file === 'string' ? history.state.file : undefined
     S.batch = batch; S.encoded = encoded; S.id = batchId(batch); S.mode = 'batch'; S.loadError = ''; S.notice = ''
-    S.bar = 'ok'; S.urlReady = false; S.mergeNote = ''; S.lookups = new Set(); S.viewing = null; shown = my
+    S.bar = 'ok'; S.urlReady = false; S.mergeNote = ''; S.mergeError = false; S.pasted = ''; S.manualCopy = ''; S.shareCopied = ''; S.lookups = new Set(); S.viewing = null; shown = my
     verified.beginReview()
     S.rows = batch.txs.map(tx => {
       const hash = safeTxHash(tx), r: Row = { tx, hash, mode, sigs: {}, svc: 'loading', proposed: false, readAt: 0, others: [] }
@@ -676,8 +669,8 @@ async function openBatch(fragment: string, from: 'link' | 'file' = 'link') {
     })
     if (from === 'file') {
       const url = `${base()}#${encoded}`
-      if (url.length <= MAX_URL) history.pushState(null, '', url)
-      else {
+      try { history.pushState(null, '', url) }
+      catch {
         activeFile = crypto.getRandomValues(new Uint32Array(4)).join('-')
         filePages.set(activeFile, fragment)
         history.pushState({ file: activeFile }, '', base()); S.bar = 'behind'
@@ -687,8 +680,8 @@ async function openBatch(fragment: string, from: 'link' | 'file' = 'link') {
     if (mode === 'link') {
       // The link's signatures, then what this browser kept: one merge each, and then the address bar holds them all.
       const rows = S.rows
-      addSigned(signed === undefined ? [] : [{ sigs: signed }], signed !== undefined)
-        .then(() => S.rows === rows ? addKept('kept in this browser') : undefined)
+      addSigned(signed === undefined ? [] : [{ sigs: signed }], false)
+        .then(() => S.rows === rows ? addKept() : undefined)
         .then(() => { if (S.rows === rows) { S.urlReady = true; syncUrl(); update() } })
     } else if (signed !== undefined) S.notice = "This link carries signatures, but this batch doesn't take them from links: they were left out."
   } catch (e) {
@@ -833,8 +826,6 @@ function letGo(r: Row) {
 
 // ---- signed links (link batches)
 
-/** Longer than this, a link isn't put in the address bar or copied: Save signed batch makes a file of it instead. */
-const MAX_URL = 65_536
 const base = () => location.href.split('#')[0]
 /** Every signature here, verified or waiting for its owner check, as the signatures part of a link. */
 const proofs = (rows: Row[]) => rows.flatMap((r, i) => Object.values(r.sigs).map(x => ({ i, owner: x.owner, sig: x.sig })))
@@ -851,84 +842,53 @@ function syncUrl() {
   if (shown !== opened || S.mode !== 'batch' || !S.batch || signingOf(S.batch) !== 'link' || !S.urlReady) return
   const url = signedUrl()
   if (activeFile) filePages.set(activeFile, url.slice(url.indexOf('#') + 1))
-  if (url.length <= MAX_URL && location.href !== url) {
+  if (location.href !== url) {
     try { history.replaceState(history.state, '', url) } catch { /* This browser cannot update the address bar. */ }
   }
-  S.bar = url.length <= MAX_URL && location.href === url ? 'ok' : 'behind'
+  S.bar = location.href === url ? 'ok' : 'behind'
   update()
 }
 
-/** Copies what the address bar holds: this batch with every signature here (or, for long links, the signatures alone). */
-function copySigned(bare = false) {
-  const all = proofs(S.rows), pending = S.rows.filter(r => !r.owners).reduce((n, r) => n + Object.keys(r.sigs).length, 0)
-  const text = bare ? `${BUNDLE}${encodeSigs(S.batch!, all)}` : signedUrl()
-  if (!bare && text.length > MAX_URL) return void ((S.notice = 'Too long for a link: Save signed batch makes a file of it instead.'), update())
-  copy(text, `Copied ${bare ? 'the signatures' : 'this page\'s link'}: ${plural(all.length, 'signature')}${pending ? `, ${pending} waiting for an owner check` : ''}.`)
-}
-/** One text file with the batch and every signature here: it opens in Safe Sync, or adds to the same batch open elsewhere. */
-function saveFile(url: string, name: string) {
-  const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([fileText(url)], { type: 'text/plain' })), download: name })
-  a.click()
-  setTimeout(() => URL.revokeObjectURL(a.href), 60_000)
-}
-function saveSigned() {
-  saveFile(signedUrl(), `safe-sync-${S.id}.txt`)
-  S.notice = `Saved safe-sync-${S.id}.txt with ${plural(proofs(S.rows).length, 'signature')}: send it as a file. It opens in Safe Sync, or adds to the same batch.`; update()
-}
-
-/**
- * "Added 0x12…34's signature · 2 of 3 on Base": what a merge did, beside Copy signed link. Signers are named by the
- * address their signature recovers to; a label in the link is the proposer's, so it doesn't name them.
- */
-function mergeNote(m: Merge, rows: Row[], problems: string[], where = ''): () => string {
-  return () => {
-    // What a merge added and is still here: a signature its Safe's owners have since shown isn't an owner's is gone.
-    const added = m.added.filter(a => rows[a.i].sigs[a.owner.toLowerCase()]), notOwner = m.notOwner + m.added.length - added.length
-    if (where && !added.length) return '' // nothing new from this browser's own keeping: nothing to say
-    const parts: string[] = []
-    if (added.length) {
-      const who = [...new Set(added.map(a => short(a.owner)))]
-      // Each Safe it added to, by where it stands now: "2 of 3 on Base, Gnosis; owner check pending on Linea".
-      const at = new Map<string, string[]>()
-      for (const i of [...new Set(added.map(a => a.i))].sort((x, y) => x - y)) {
-        const r = rows[i], k = r.owners ? `${validSigs(r).length} of ${r.threshold}` : 'owner check pending'
-        at.set(k, [...(at.get(k) ?? []), chainName(r.tx.chainId)])
-      }
-      const on = [...at].map(([k, names]) => `${k} on ${names.length > 4 ? plural(names.length, 'Safe') : names.join(', ')}`)
-      const signers = who.length > 3 ? `${who.slice(0, 3).join(', ')} and ${who.length - 3} more` : who.join(', ')
-      parts.push(`Added ${added.length === 1 ? `${who[0]}'s signature` : `${plural(added.length, 'signature')} from ${signers}`} · ${on.join('; ')}`)
-      if (m.duplicate) parts.push(`${m.duplicate} already included`)
-    } else if (!problems.length && !notOwner && !m.invalid) parts.push('Already included')
-    if (notOwner) parts.push(`${notOwner} not from an owner`)
-    if (m.invalid) parts.push(`${m.invalid} not valid for this batch`)
-    return `${[...parts, ...problems].join(' · ')}.${where ? ` (${where})` : ''}`
+/** Clipboard operations are explicit. Use the complete snapshot even when history.replaceState hit a browser limit. */
+async function copyShare(raw: boolean) {
+  const batch = S.batch
+  if (!batch || !S.urlReady || S.merging) return
+  const text = raw ? rawSignatureText(batch, proofs(S.rows)) : signedUrl()
+  try {
+    await navigator.clipboard.writeText(text)
+    if (batch !== S.batch) return
+    S.shareCopied = raw ? 'signature' : 'link'; S.manualCopy = ''; update()
+    clearTimeout(copyShareTimer)
+    copyShareTimer = setTimeout(() => { S.shareCopied = ''; update() }, 1800)
+  } catch {
+    if (batch === S.batch) { S.manualCopy = raw ? 'signature' : 'link'; update() }
   }
 }
-const noteText = () => (typeof S.mergeNote === 'function' ? S.mergeNote() : S.mergeNote)
+let copyShareTimer: ReturnType<typeof setTimeout>
 
 /**
  * The one merge for a link batch: a link opened, links or a file added, signatures this browser kept, another tab's.
  * One at a time, into the rows it started from and dropped if another link opens meanwhile. A pending chain read
  * leaves that row’s proofs available to share while its owner check is pending. What's merged is kept
- * in this browser and put in the address bar; `say` makes the line shown beside Copy signed link (none: nothing shown).
+ * in this browser and put in the address bar; `say` makes the feedback below the paste field (none: nothing shown).
  */
-let merging = Promise.resolve()
-function mergeInto(collect: (b: Batch, rows: Row[]) => Promise<{ lists: [number, Hex][][]; problems: string[] }>, say: (m: Merge, rows: Row[], problems: string[]) => (() => string) | undefined): Promise<void> {
+let merging: Promise<unknown> = Promise.resolve()
+function mergeInto(collect: (b: Batch, rows: Row[]) => Promise<{ lists: [number, Hex][][]; problems: string[] }>, say: (m: Merge, rows: Row[], problems: string[]) => string | undefined, current = () => true): Promise<boolean> {
   const b = S.batch, rows = S.rows, at = opened
   const here = () => at === opened && S.batch === b && S.rows === rows
-  if (!b || signingOf(b) !== 'link') return Promise.resolve()
+  if (!b || signingOf(b) !== 'link') return Promise.resolve(false)
   S.merging++; update()
   const run = merging.then(async () => {
-    if (!here()) return
+    if (!here()) return false
     const { lists, problems } = await collect(b, rows)
-    if (!here()) return
+    if (!here()) return false
     const held: Held[] = rows.map(r => new Map(Object.entries(r.sigs).map(([k, x]) => [k, { owner: x.owner, sig: x.sig }])))
     const total: Merge = { added: [], duplicate: 0, notOwner: 0, invalid: 0, pending: 0 }
     for (const sigs of lists) {
       const m = await mergeSigs(rows.map(r => r.hash), rows.map(r => r.owners), held, sigs)
       total.added.push(...m.added); total.duplicate += m.duplicate; total.notOwner += m.notOwner; total.invalid += m.invalid; total.pending += m.pending
     }
-    if (!here()) return
+    if (!here()) return false
     // A Safe may finish reading while signatures are being recovered. Its latest known owners decide what stays.
     rows.forEach((r, i) => { if (r.owners) keepOwners(r.owners, held[i]) })
     const verifiedOrPending = total.added.filter(a => held[a.i].has(a.owner.toLowerCase()))
@@ -940,8 +900,8 @@ function mergeInto(collect: (b: Batch, rows: Row[]) => Promise<{ lists: [number,
       return n + owners.size
     }, 0)
     if (size > MAX_SIGS) {
-      S.mergeNote = `This batch can hold ${MAX_SIGS} signatures. The added links would exceed that limit. Your existing signatures are still here.`
-      return
+      if (current()) { S.mergeError = true; S.mergeNote = `Limit of ${MAX_SIGS} signatures per batch. Your existing signatures are still here.` }
+      return false
     }
     // Added to what the rows hold now, never in place of it: a signature made meanwhile stays.
     rows.forEach((r, i) => {
@@ -951,37 +911,77 @@ function mergeInto(collect: (b: Batch, rows: Row[]) => Promise<{ lists: [number,
     })
     syncUrl()
     const note = say(total, rows, problems)
-    if (note !== undefined) S.mergeNote = note
+    const accepted = !problems.length && !total.notOwner && !total.invalid
+    if (note !== undefined && current()) { S.mergeNote = note; S.mergeError = !accepted }
+    return accepted
   }).finally(() => { S.merging--; update() })
   merging = run.catch(() => {})
   return run
 }
 /** Signed links, bundles or a batch file's contents: for this very batch only, each checked. */
-const addSigned = (items: SignedItem[], say = true) => mergeInto(async b => {
+const addSigned = (items: SignedItem[], say = true, current = () => true) => mergeInto(async (b, rows) => {
   const lists: [number, Hex][][] = [], problems = new Set<string>()
-  for (const item of items) { try { lists.push(await signaturesFor(b, item)) } catch (e) { problems.add(msg(e)) } }
+  for (const item of items) { try { lists.push(await signaturesFor(b, item, rows.map(r => r.owners))) } catch (e) { problems.add(msg(e)) } }
   return { lists, problems: [...problems] }
-}, (m, rows, problems) => (say ? mergeNote(m, rows, problems) : undefined))
-/** What this browser keeps for the batch (from an earlier visit, or another tab): said only if it adds something. */
-const addKept = (where: string) => mergeInto(async (_, rows) => ({ lists: [keptSigs(rows)], problems: [] }),
-  (m, rows) => (m.added.length ? mergeNote(m, rows, [], where) : undefined))
+}, (m, _rows, problems) => {
+  const notes = [...problems]
+  if (m.invalid) notes.push('Invalid signature')
+  if (m.notOwner) notes.push('Signature does not match a current owner')
+  if (say && m.added.length) notes.unshift(`Added ${plural(m.added.length, 'signature')}`)
+  if (say && !notes.length) notes.push(m.duplicate ? 'Already included' : 'No new signatures')
+  return notes.length ? notes.join(' · ') : undefined
+}, current)
+/** The count and address bar reflect additions from cache or other tabs without announcing routine restores. */
+const addKept = () => mergeInto(async (_, rows) => ({ lists: [keptSigs(rows)], problems: [] }), () => undefined)
 
 // Another tab of this browser added signatures to this batch, or this one comes back to the front: take what's kept.
 let settling: ReturnType<typeof setTimeout> | undefined
 function fromOtherTabs() {
   if (S.mode !== 'batch' || !S.batch || signingOf(S.batch) !== 'link' || !S.urlReady) return
   clearTimeout(settling)
-  settling = setTimeout(() => addKept('from another tab'), 50)
+  settling = setTimeout(() => addKept(), 50)
 }
 window.addEventListener('storage', e => { if (e.key && S.rows.some(r => e.key!.startsWith(proofKey(r.hash, '')))) fromOtherTabs() })
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') fromOtherTabs() })
 
+let pasteId = 0
 async function pasteSigned() {
+  const text = S.pasted.trim(), batch = S.batch
+  if (!text) return
+  const id = ++pasteId, current = () => batch === S.batch && id === pasteId
   try {
-    const items = findSigned(S.pasted)
-    if (!items.length) return void ((S.mergeNote = 'No signed link or signatures in that text.'), update())
-    S.pasted = ''; await addSigned(items)
-  } catch (e) { S.mergeNote = msg(e); update() }
+    const items = findSigned(text)
+    if (!items.length) throw new Error('Paste a Safe Sync link or a raw signature.')
+    // Untagged signatures need current owners. Leave the merge queue free for peers' signed links while RPCs respond.
+    if (items.some(item => item.raw?.some(r => !r.hash))) {
+      const reads = S.rows.filter(r => r.svc === 'loading' && !r.owners).map(r => r.loaded)
+      if (reads.length) {
+        S.mergeError = false; S.mergeNote = 'Checking Safe owners…'; update()
+        await Promise.allSettled(reads)
+        if (batch !== S.batch || S.mode !== 'batch') return
+      }
+    }
+    const accepted = await addSigned(items, true, current)
+    if (accepted && current() && S.pasted.trim() === text) S.pasted = ''
+  } catch (e) { if (current()) { S.mergeNote = msg(e); S.mergeError = true } }
+  update()
+}
+function signatureInput(e: InputEvent) {
+  pasteId++
+  S.pasted = (e.target as HTMLTextAreaElement).value
+  S.mergeNote = ''
+  // Some phone keyboards insert their clipboard as one text replacement.
+  const bulkText = (e.inputType === 'insertText' || e.inputType === 'insertReplacementText') && (e.data?.length ?? 0) >= 100
+  if (e.inputType === 'insertFromPaste' || e.inputType === 'insertFromDrop' || bulkText) void pasteSigned()
+  else update()
+}
+/** A paste is a complete submission. Typing and assistive input can also submit with Enter or the arrow. */
+function receivePaste(e: ClipboardEvent) {
+  const text = e.clipboardData?.getData('text/plain')
+  if (!text) return
+  e.preventDefault()
+  S.pasted = text
+  void pasteSigned()
 }
 /** A file chosen in a file input: its text, within what a batch file can be. */
 async function chosenText(e: Event): Promise<string | undefined> {
@@ -1000,14 +1000,6 @@ async function openFile(e: Event) {
     await openBatch(sigs ? `${batch}.${sigs}` : batch, 'file')
   } catch (err) { S.errors = [msg(err)]; update() }
 }
-/** A batch file added to the same batch, open here: its signatures merge like a link's. */
-async function addFile(e: Event) {
-  try {
-    const t = await chosenText(e)
-    if (t) await addSigned([readFile(t)])
-  } catch (err) { S.mergeNote = msg(err); update() }
-}
-
 function post(r: Row, s: Sig) {
   if (r.mode !== 'service') return
   s.uploading = true
@@ -1946,10 +1938,10 @@ const SIGNING_TEXT: Record<Signing, { label: string; about: string; signer: stri
     about: "Signers sign without gas. Signatures go to each chain's Safe Transaction Service, where Safe{Wallet} shows them too." },
   link: { label: 'Share by link',
     about: 'Signers sign without gas, and anyone in the batch adds the signed links they get and passes them on. Nothing goes to the Safe service. Anyone holding the link and enough signatures can execute it, so share it only in trusted channels.',
-    signer: "Sign without gas: this page's address then holds your signature. Copy signed link and send it to anyone in the batch, and add the links they send you. Nothing goes to the Safe service. Anyone holding the link and enough signatures can execute it." },
+    signer: "Connect your wallet to sign without gas. Share the link with trusted people. Anyone with enough signatures can execute." },
   onchain: { label: 'Approve on-chain',
     about: "Each signer sends an approveHash transaction to each Safe and pays its gas. Approvals are public and stay on-chain, so anyone can count them. Nothing goes to the Safe service.",
-    signer: "Each approval is an approveHash transaction to that Safe, on its chain, and you pay its gas. It's public and stays on-chain, and the count is read from each Safe. Nothing goes to the Safe service." },
+    signer: "Each approval is public and costs gas. Safe Sync reads approvals directly from the Safe." },
 }
 /** Chosen before Review builds anything, and changeable there: a change builds the Safes' transactions again. */
 function signingChoice() {
@@ -2086,8 +2078,7 @@ function reviewStage() {
       ${S.link ? viaService ? html`<a class="button" href=${S.link} data-tip="Open the link here to sign it, or propose it, so it shows up in Safe{Wallet}">Propose now</a>`
         : html`<a class="button" href=${S.link} data-tip="Open the link here">${S.d.signing === 'onchain' ? 'Approve now' : 'Sign now'}</a>` : nothing}
       ${S.preparing || loading.length ? waitButton(S.prepared.length ? `Building ${S.prepared.length - loading.length} of ${S.prepared.length}…` : 'Reading every Safe…')
-      : html`<button class="ghost" @click=${saveBatchFile} ?disabled=${!ready.length} data-tip="The batch as a file, for a link too long to send: it opens in Safe Sync">Save batch file</button>
-        <button class=${S.copied === 'failed' ? 'bad-btn' : 'primary'} @click=${copyLink} ?disabled=${!ready.length}>${S.copied === 'yes' ? 'Copied ✓' : S.copied === 'failed' ? 'Copy failed' : 'Copy signing link'}</button>`}`)}
+      : html`<button class=${S.copied === 'failed' ? 'bad-btn' : 'primary'} @click=${copyLink} ?disabled=${!ready.length}>${S.copied === 'yes' ? 'Copied ✓' : S.copied === 'failed' ? 'Copy failed' : 'Copy signing link'}</button>`}`)}
   </section>`
 }
 
@@ -2115,7 +2106,7 @@ function icon(r: Row, st: ReturnType<typeof status>) {
   if (approving(r)) return r.unconfirmed?.[S.account.toLowerCase()] ? mark('pending failed', `Approval sent, not confirmed: ${r.unconfirmed[S.account.toLowerCase()]}`)
     : mark('pending', 'Approval sent: waiting for the chain to confirm it')
   if (mine(r)) return r.svc === 'ok' && !r.sigs[S.account.toLowerCase()].posted ? mark('pending', 'Signed, not in the Safe service yet')
-    : mark('done', r.mode === 'onchain' ? 'You approved this on-chain' : r.mode === 'link' ? 'You signed this: send it with Copy signed link' : 'You signed this', '✓')
+    : mark('done', r.mode === 'onchain' ? 'You approved this on-chain' : r.mode === 'link' ? 'You signed this. Use Copy link to share.' : 'You signed this', '✓')
   if (proposedByMe(r)) return mark('done', 'You proposed this', '✓')
   if (canSign(r)) return mark('todo', r.mode === 'onchain' ? 'Needs your approval' : 'Needs your signature')
   if (canPropose(r)) return mark('todo', 'Not proposed yet: you can, as a proposer')
@@ -2148,6 +2139,56 @@ function readyCell(r: Row, st: ReturnType<typeof status>) {
     data-tip=${g.need !== undefined ? `Needs about ${amount(g.need)} ${sym} for gas` : `Not enough ${sym} for gas`}>${amount(g.have ?? 0n)} ${sym}</i>` : nothing}`
 }
 
+const shareIconPaths = {
+  link: 'M10 13a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-2 2 M14 11a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l2-2',
+  signature: 'm14 5 4 4 M4 19l1-5L16 3a2 2 0 0 1 3 0l2 2a2 2 0 0 1 0 3L10 19l-6 1z M13 21h8',
+  paste: 'M9 5H6a2 2 0 0 0-2 2v13h15V7a2 2 0 0 0-2-2h-2 M9 3h6v4H9z M8 12h7 M8 16h5',
+  submit: 'M4 12h15 M13 6l6 6-6 6',
+  info: 'M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18z M12 11v5 M12 8h.01',
+  check: 'm4 12 5 5L20 6',
+  refresh: 'M20 5v5h-5 M19 10a7.5 7.5 0 1 0 .4 5',
+  chain: 'm12 3 8 4-8 4-8-4z M4 12l8 4 8-4 M4 17l8 4 8-4',
+}
+function shareIcon(name: keyof typeof shareIconPaths) {
+  return html`<svg class="share-icon" viewBox="0 0 24 24" aria-hidden="true"><path d=${shareIconPaths[name]}/></svg>`
+}
+
+/** Everything needed to share a link batch fits in one toolbar and one paste field. */
+function signaturePanel(needsSignature: boolean) {
+  const rows = S.rows, held = rows.reduce((n, r) => n + Object.keys(r.sigs).length, 0)
+  const pending = rows.reduce((n, r) => n + (r.owners ? 0 : Object.keys(r.sigs).length), 0)
+  const single = rows.length === 1 && rows[0].owners ? rows[0] : undefined
+  const count = single ? `${validSigs(single).length} of ${single.threshold} signatures` : plural(held, 'signature')
+  const blocked = !S.urlReady || !!S.merging
+  const copyLinkLabel = S.shareCopied === 'link' ? 'Copied' : 'Copy link'
+  const sigLabel = held === 1 ? 'Copy signature' : 'Copy signatures'
+  return html`<div class="signature-panel">
+    <div class="signature-tools">
+      <div class="signature-count" aria-live="polite" data-tip="Signatures in this batch on this device">${shareIcon('signature')}<strong>${count}</strong>
+        <button class="ghost refresh-sigs" aria-label="Refresh" data-tip="Refresh Safe status" @click=${refresh} ?disabled=${S.signing || S.executing || S.waiting}>${shareIcon('refresh')}</button></div>
+      <div class="signature-copy">
+        <button class=${needsSignature ? nothing : 'primary'} aria-label="Copy link" data-tip="Copy the batch with all its signatures" ?disabled=${blocked} @click=${() => copyShare(false)}>
+          ${shareIcon(S.shareCopied === 'link' ? 'check' : 'link')}${copyLinkLabel}</button>
+        ${held ? html`<button class="ghost" aria-label=${sigLabel} data-tip="Copy raw signature data" ?disabled=${blocked} @click=${() => copyShare(true)}>
+          ${shareIcon(S.shareCopied === 'signature' ? 'check' : 'signature')}${S.shareCopied === 'signature' ? 'Copied' : sigLabel}</button>` : nothing}
+      </div>
+    </div>
+    <span class="sr-only" role="status">${S.shareCopied === 'link' ? 'Link copied' : S.shareCopied === 'signature' ? 'Signature data copied' : ''}</span>
+    <div class="signature-input">
+      ${shareIcon('paste')}
+      <textarea rows="1" aria-label="Paste a link or signature" placeholder="Paste a link or signature" autocapitalize="off" autocomplete="off" spellcheck="false" .value=${live(S.pasted)}
+        @paste=${receivePaste}
+        @input=${signatureInput}
+        @keydown=${(e: KeyboardEvent) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); void pasteSigned() } }}></textarea>
+      ${S.pasted.trim() ? html`<button class="ghost submit-sigs" aria-label="Sync signatures" data-tip="Sync signatures" @click=${pasteSigned}>${shareIcon('submit')}</button>` : nothing}
+    </div>
+    <div class="sync-status small" role="status">${S.merging ? busyLine('Syncing…') : S.mergeNote ? html`<span class=${S.mergeError ? 'merge-note bad' : 'merge-note'}>${S.mergeNote}</span>` : nothing}</div>
+    ${pending ? html`<span class="small warn">Owner check pending · ${plural(pending, 'signature')}</span>` : nothing}
+    ${S.bar === 'behind' ? html`<span class="small warn">Address bar out of date. Copy link for the full batch.</span>` : nothing}
+    ${rows.some(r => r.unsaved && Object.keys(r.sigs).length) ? html`<span class="small warn">Storage unavailable. Copy the link before closing.</span>` : nothing}
+  </div>`
+}
+
 function progressView() {
   // An owner's work is signing (or approving on-chain: sent counts as done, the chain confirms it); a proposer's is
   // proposing what nobody has proposed yet.
@@ -2165,23 +2206,6 @@ function progressView() {
   const working = both ? 'Signing and proposing' : proposals.length ? 'Proposing' : signing
   const finished = both ? `Signed ${signs.length}, proposed ${proposals.length}` : `${proposals.length ? 'Proposed' : signedWord.replace(/^./, c => c.toUpperCase())} all ${yours.length}`
   const confirming = S.rows.filter(approving).length
-  // A link batch: this page's address holds every signature known here, and so does Copy signed link; links and files
-  // from anyone are added below. All of it works without a wallet: every participant can gather and pass them on.
-  const held = mode === 'link' ? S.rows.reduce((n, r) => n + Object.keys(r.sigs).length, 0) : 0
-  const pendingSigs = mode === 'link' ? S.rows.filter(r => !r.owners).reduce((n, r) => n + Object.keys(r.sigs).length, 0) : 0
-  const unsaved = S.rows.some(r => r.unsaved && Object.keys(r.sigs).length)
-  const behind = S.bar === 'behind'
-  const share = mode === 'link' && S.urlReady && (held || behind) && !S.signing ? html`<div class="row share">
-      <span class="grow small">
-        ${plural(held, 'signature')} known here${pendingSigs ? html`, <span class="warn">${pendingSigs} waiting for an owner check</span>` : nothing}.
-        ${behind ? html`<b class="bad">The address bar can't hold ${held ? 'them' : 'this batch'}:</b> share them with Save signed batch${unsaved || !storageOk || !location.hash ? ', and open that file again after a reload' : ''}.`
-          : "This page's address holds them all: copy it, or send it on."}
-        ${unsaved ? html`<span class="warn">This browser won't keep them.</span>` : nothing}
-      </span>
-      ${behind ? nothing : html`<button class=${remaining ? '' : 'primary'} data-tip="This page's link, with every signature known here: send it to anyone in the batch" @click=${() => copySigned()}>Copy signed link</button>`}
-      <button class=${behind ? 'primary' : 'ghost'} data-tip="One file with the batch and every signature here, for a link too long to send: it opens in Safe Sync, or adds to the same batch" @click=${saveSigned}>Save signed batch</button>
-      <button class="ghost" data-tip="The signatures alone, to paste into the same batch" @click=${() => copySigned(true)}>Copy signatures</button>
-    </div>` : nothing
   const involved = !!S.account && S.rows.some(r => isOwner(r, S.account) || isDelegate(r, S.account!))
   const reading = S.rows.filter(loadingRow).length, read = S.rows.length - reading
   const lookingUp = S.account && S.rows.some(r => { const lookup = S.delegations[`${S.account}:${r.tx.chainId}`]; return lookup && !lookup.data })
@@ -2199,7 +2223,7 @@ function progressView() {
   const bar = html`<div class="bar"><i style=${`width:${yours.length ? Math.round((done / yours.length) * 100) : 0}%`}></i></div>`
   const cur = S.current
   return html`
-  ${!S.account ? html`<div>${walletButton('card')}</div>`
+  ${!S.account ? mode === 'link' ? nothing : html`<div>${walletButton('card')}</div>`
   : S.signing ? html`<div class="row"><b class="grow">${working} ${Math.min(done + 1, yours.length)} of ${yours.length}</b><button @click=${() => stop()}>Pause</button></div>
       ${bar}
       ${cur ? html`<div class="current">
@@ -2222,30 +2246,26 @@ function progressView() {
     </div>${bar}`
   : undecided ? nothing
   : html`<div class="muted">${involved ? `Nothing left for you to ${sign}` : 'Not an owner of these Safes'}</div>`}
-  ${share}
-  ${mode === 'link' && (S.merging || noteText()) ? html`<div class="small merge-note">${S.merging ? busyLine('Adding signatures…') : noteText()}</div>` : nothing}
-  ${mode === 'link' ? html`<div class="row">
-    <textarea class="grow mono small" rows="1" aria-label="Paste signed links" placeholder="Add signed links: paste one or several from anyone in the batch" .value=${live(S.pasted)} @input=${(e: any) => { S.pasted = e.target.value; update() }}></textarea>
-    <button @click=${pasteSigned} ?disabled=${!S.pasted.trim()}>Add</button>
-    <label class="button ghost" data-tip="A signed batch file someone saved">Add file<input type="file" accept=".txt,text/plain" hidden @change=${addFile}></label>
-  </div>` : nothing}
-  <div class="row small">
+  ${mode === 'link' ? signaturePanel(remaining > 0) : nothing}
+  ${mode !== 'link' || waitText || executed || queueable.length || S.executing ? html`<div class="row small">
     <div class="grow stack">
       ${waitText ? busyLine(waitText) : nothing}
-      <span class="muted">Executed ${executed} of ${S.rows.length}</span>
+      ${mode !== 'link' || executed ? html`<span class="muted">Executed ${executed} of ${S.rows.length}</span>` : nothing}
     </div>
     ${queueable.length && !S.signing ? html`<button ?disabled=${checkingGas} @click=${() => queueExecutions(queueable)}>Queue all executions</button>` : nothing}
     ${S.executing ? html`<button @click=${() => stop()}>Stop</button>` : nothing}
-    <button class="ghost" aria-label="Refresh" data-tip="Read every Safe again" @click=${refresh} ?disabled=${busy}>↻</button>
-  </div>
+    ${mode !== 'link' ? html`<button class="ghost" aria-label="Refresh" data-tip="Read every Safe again" @click=${refresh} ?disabled=${busy}>↻</button>` : nothing}
+  </div>` : nothing}
   ${!storageOk ? html`<div class="notice">This browser can't save signatures</div>` : nothing}
-  ${S.notice ? html`<div class="notice">${S.notice}</div>` : nothing}`
+  ${S.notice ? html`<div class="notice" role="status">${S.notice}</div>` : nothing}
+  ${mode === 'link' && S.manualCopy ? html`<div class="row small"><span class="grow">Clipboard unavailable. Select and copy the text below.</span>
+    <button class="ghost" aria-label="Dismiss manual copy" @click=${() => { S.manualCopy = ''; update() }}>×</button></div><textarea readonly aria-label="Text to copy" .value=${S.manualCopy === 'link' ? signedUrl() : rawSignatureText(S.batch!, proofs(S.rows))} @focus=${(e: Event) => (e.target as HTMLTextAreaElement).select()}></textarea>` : nothing}`
 }
 
 function batchView() {
   if (S.loadError) return html`<section class="card"><div class="errors">${S.loadError}</div><button @click=${() => { location.hash = ''; S.mode = 'compose'; update() }}>New batch</button></section>`
   const b = S.batch!, mode = signingOf(b), app = mode === 'service'
-  const items: Item[] = S.rows.map(r => ({ tx: r.tx, owners: r.owners, threshold: r.threshold, done: status(r).kind === 'executed', failed: r.chainNonce === undefined && !!r.error }))
+  const items: Item[] = S.rows.map(r => ({ tx: r.tx, owners: r.owners, threshold: r.threshold, done: r.chainNonce !== undefined && r.chainNonce > r.tx.nonce, failed: r.chainNonce === undefined && !!r.error }))
   const except = exceptions(items)
   return html`
   <section class="card">
@@ -2254,7 +2274,8 @@ function batchView() {
       <span class="fingerprint" tabindex="0" data-tip=${`Fingerprint of every transaction in this link${app ? '' : ', and how it collects approvals'}. Confirm it with whoever sent it.`}>${S.id}</span>
       <button class="ghost" @click=${edit}>Edit</button>
     </div>
-    ${app ? nothing : html`<div class="small signing-note"><b>${SIGNING_TEXT[mode].label}.</b> ${SIGNING_TEXT[mode].signer}</div>`}
+    ${app ? nothing : html`<details class="signing-note"><summary>${shareIcon(mode === 'link' ? 'link' : 'chain')}${SIGNING_TEXT[mode].label}${mode === 'onchain' ? ' · gas required' : ''}${shareIcon('info')}</summary>
+      <p>${SIGNING_TEXT[mode].signer}</p></details>`}
     ${reviewView(items, b.labels)}
   </section>
 

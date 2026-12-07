@@ -95,18 +95,12 @@ At Build Txn, and again at Review, the proposer chooses how approvals come back.
 default described above. The other two never contact a Safe service, to prepare, sign, show progress or
 execute:
 
-- **Share by link.** Signers sign as usual, without gas. Each signature goes into the page's own address,
-  so the link in the address bar (and **Copy signed link**, which copies it) always holds every signature
-  known in that browser. Anyone in the batch can paste links they receive into **Add signed links**, with
-  or without a wallet, and pass the result on: there's no coordinator, and no order to sign in. Two
-  signers can sign the original link apart, then either one adds the other's link and shares one with
-  both; the same signatures make the same link, whoever merged them. A link already sent stays as it
-  was: it's a snapshot. A browser keeps what it has seen, so the original link reopened there, or one of
-  its other tabs, shows the signatures it already has. Each signature is checked against its own
-  transaction, and counts only once the Safe's current owners are read and include the signer; if a
-  chain can't be read, its signatures travel on, marked as waiting for that check. For a link too long
-  to send, **Save signed batch** makes one text file with the batch and every signature, which opens in
-  Safe Sync (**Open a batch file**) or adds to the same batch already open (**Add file**).
+- **Share by link.** Paste a Safe Sync link or raw signature into **Paste a link or signature**.
+  The app checks it, merges new signatures and updates the address bar. You can do this without a
+  wallet, in any order. **Copy link** shares the batch with all signatures this browser has seen.
+  **Copy signature** copies raw signature data for someone who already has the batch. Each current owner
+  counts once per transaction. A shared link can carry a signature while its chain is offline.
+  If a batch outgrows the address bar, **Copy link** still copies the full batch.
 - **Approve on-chain.** Each signer sends `approveHash(safeTxHash)` to each Safe and pays its gas. Progress
   is read from the Safes themselves, so everyone sees the same count, and anyone can execute a Safe once it
   has enough. An approval still on its way is followed until it confirms, after a reload too, and isn't
