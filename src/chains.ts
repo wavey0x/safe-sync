@@ -61,7 +61,6 @@ const rows: [number, string, string, string, string[], string, boolean | [string
   [1088, "Metis Andromeda Mainnet", "metis", "METIS", ["https://metis-rpc.publicnode.com","https://andromeda.metis.io/?owner=1088"], "https://andromeda-explorer.metis.io", false],
   [1329, "Sei Network", "sei", "SEI", ["https://sei-evm-rpc.stakeme.pro","https://sei.api.pocket.network"], "https://seiscan.io", false],
   [1868, "Soneium", "soneium", "ETH", ["https://soneium-mainnet.rpc.sentio.xyz","https://rpc.soneium.org"], "https://soneium.blockscout.com", false],
-  [1135, "Lisk", "lisk", "ETH", ["https://rpc.api.lisk.com","https://lisk.gateway.tenderly.co"], "https://blockscout.lisk.com", false],
   [42170, "Arbitrum Nova", "arb-nova", "ETH", ["https://arbitrum-nova-rpc.publicnode.com","https://nova.arbitrum.io/rpc"], "https://nova-explorer.arbitrum.io", false],
   [60808, "BOB", "bob", "ETH", ["https://bob.rpc.sentio.xyz","https://rpc.gobob.xyz"], "https://explorer.gobob.xyz", false],
   [25, "Cronos Mainnet", "cro", "CRO", ["https://cronos-evm-rpc.publicnode.com","https://cronos.rpc.sentio.xyz"], "https://explorer.cronos.org", false],
