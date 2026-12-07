@@ -13,7 +13,7 @@ const rows: [number, string, string, string, string[], string, boolean | [string
   [100, "Gnosis", "gno", "XDAI", ["https://gnosis-rpc.publicnode.com","https://gnosis.api.pocket.network"], "https://gnosisscan.io", true],
   [130, "Unichain", "unichain", "ETH", ["https://unichain-rpc.publicnode.com","https://mainnet.unichain.org"], "https://uniscan.xyz", true],
   [137, "Polygon Mainnet", "pol", "POL", ["https://public.blazingnode.com","https://polygon-bor-rpc.publicnode.com"], "https://polygonscan.com", true],
-  [143, "Monad", "monad", "MON", ["https://gm.monad.at.htw.tech","https://monad-rpc.huginn.tech"], "https://monadvision.com", true],
+  [143, "Monad", "monad", "MON", ["https://monad-rpc.huginn.tech","https://rpc2.monad.xyz"], "https://monadvision.com", true],
   [146, "Sonic Mainnet", "sonic", "S", ["https://sonic-json-rpc.stakely.io","https://sonic.api.pocket.network"], "https://sonicscan.org", true],
   [196, "X Layer Mainnet", "okb", "OKB", ["https://xlayer-mainnet.rpc.sentio.xyz","https://xlayerrpc.okx.com"], "https://www.oklink.com/xlayer", true],
   [204, "opBNB Mainnet", "opbnb", "BNB", ["https://opbnb-rpc.publicnode.com","https://opbnb.api.pocket.network"], "https://opbnbscan.com", true],
