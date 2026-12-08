@@ -1072,7 +1072,7 @@ function status(r: Row): { kind: Kind; text: string; detail?: string } {
     if (r.svc === 'loading' || r.execHash || r.checkingExec) return { kind: 'loading', text: 'checking…' }
     if (ran) return { kind: 'blocked', text: `executed and failed: nonce ${r.tx.nonce} is used`, detail: 'The Safe ran this transaction and reported ExecutionFailure: none of it took effect, and its nonce is spent' }
     if (r.executedAs || r.others.some(o => o.isExecuted)) return { kind: 'blocked', text: `nonce ${r.tx.nonce} was used by another transaction` }
-    return { kind: 'unknown', text: `nonce ${r.tx.nonce} is used; can't confirm it was this transaction` }
+    return { kind: 'unknown', text: `Nonce ${r.tx.nonce} used`, detail: "Couldn't verify which transaction used this nonce." }
   }
   if (r.execHash) return { kind: 'waiting', text: 'executing…' }
   const n = validSigs(r).length, t = r.threshold!
@@ -1811,15 +1811,30 @@ const footer = (back: Stage | 0, next: TemplateResult) =>
   html`<div class="footer">${back ? html`<button class="ghost" @click=${() => goTo(back)}>← Back</button>` : nothing}<span class="grow"></span>${next}</div>`
 const errorList = () => (S.errors.length ? html`<div class="errors">${S.errors.map(e => html`<div>${e}</div>`)}</div>` : nothing)
 
+function closeSafeOptions(restoreFocus = false) {
+  const options = document.querySelector<HTMLDetailsElement>('.safe-options[open]')
+  if (!options) return
+  options.open = false
+  if (restoreFocus) options.querySelector('summary')?.focus()
+}
+document.addEventListener('click', e => { if (!(e.target as Element).closest?.('.safe-options')) closeSafeOptions() })
+
 function safeStage() {
   const n = selected().length, link = n ? proposersLink(selected()) : ''
   return html`<section class="card">
     ${safesBody()}
     ${errorList()}
-    ${footer(0, !n && S.looking.size ? waitButton('Searching every chain…')
-      : html`<button class="primary" ?disabled=${!n} @click=${() => goTo(2)}>Continue${n ? ` with ${plural(n, 'Safe')}` : ''}</button>`)}
-    ${n ? html`<a class="side-link" href=${link} @click=${(e: Event) => { e.preventDefault(); history.pushState({ proposers: true }, '', link); route() }}>Set proposers</a>` : nothing}
-    <label class="side-link file-link" data-tip="A batch saved as a file, signed or not">Open a batch file<input type="file" accept=".txt,text/plain" hidden @change=${openFile}></label>
+    ${footer(0, html`${!n && S.looking.size ? waitButton('Searching every chain…')
+      : html`<button class="primary" ?disabled=${!n} @click=${() => goTo(2)}>Continue${n ? ` with ${plural(n, 'Safe')}` : ''}</button>`}
+      <details class="safe-options" @keydown=${(e: KeyboardEvent) => { if (e.key === 'Escape') closeSafeOptions(true) }}
+        @focusout=${(e: FocusEvent) => { if (e.relatedTarget instanceof Node && !(e.currentTarget as Element).contains(e.relatedTarget)) closeSafeOptions() }}>
+        <summary class="button ghost" aria-label="More options" title="More options"><span aria-hidden="true">•••</span></summary>
+        <div class="menu">
+          ${n ? html`<a class="button ghost" href=${link} @click=${(e: Event) => { e.preventDefault(); history.pushState({ proposers: true }, '', link); route() }}>Set proposers</a>` : nothing}
+          <label class="button ghost file-option">Open a batch file<input class="sr-only" type="file" accept=".txt,text/plain"
+            @change=${(e: Event) => { closeSafeOptions(true); void openFile(e) }}></label>
+        </div>
+      </details>`)}
   </section>`
 }
 
@@ -1850,8 +1865,8 @@ const SIGNING_TEXT: Record<Signing, { label: string; about: string; signer: stri
   service: { label: 'Safe service', signer: '',
     about: "Signers sign without gas. Signatures go to each chain's Safe Transaction Service, where Safe{Wallet} shows them too." },
   link: { label: 'Share by link',
-    about: 'Signers sign without gas, and anyone in the batch adds the signed links they get and passes them on. Nothing goes to the Safe service. Anyone holding the link and enough signatures can execute it, so share it only in trusted channels.',
-    signer: "Connect your wallet to sign without gas. Share the link with trusted people. Anyone with enough signatures can execute." },
+    about: 'Sign without gas and merge signatures by link. Signatures stay off the Safe service.',
+    signer: 'Anyone with a link containing enough signatures can execute the transaction.' },
   onchain: { label: 'Approve on-chain',
     about: "Each signer sends an approveHash transaction to each Safe and pays its gas. Approvals are public and stay on-chain, so anyone can count them. Nothing goes to the Safe service.",
     signer: "Each approval is public and costs gas. Safe Sync reads approvals directly from the Safe." },
@@ -2220,7 +2235,8 @@ function batchView() {
         <div class="kv">
           <span>network</span><span>${chainName(r.tx.chainId)} <span class="muted">(chain ${r.tx.chainId})</span></span>
           <span>Safe</span>${copyable(r.tx.safe, 'Copy address')}
-          <span>nonce</span><span><span class="mono">${r.tx.nonce}</span>${conflict ? html` <span class="warn">Another transaction is queued at this nonce</span>` : nothing}</span>
+          <span>nonce</span><span><span class="mono">${r.tx.nonce}</span>${conflict ? html` <span class="warn">Another transaction is queued at this nonce</span>` : nothing}
+            ${st.kind === 'unknown' && r.chainNonce !== undefined && r.chainNonce > r.tx.nonce ? html` <span class="warn">${st.detail}</span>` : nothing}</span>
           <span>to</span>${copyable(r.tx.to, 'Copy address')}
           <span>value</span><span class="mono">${r.tx.value} wei</span>
           <span>operation</span><span>${r.tx.operation === 1 ? 'DELEGATECALL (1)' : 'CALL (0)'}</span>

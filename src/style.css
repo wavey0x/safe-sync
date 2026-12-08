@@ -112,8 +112,11 @@ details summary { cursor: pointer; color: var(--muted); font-size: 12px; }
 .chip.off { opacity: .55; } .chip.off .logo { filter: grayscale(1); } /* a chain without a Safe service: no proposers there */
 .chip .spin { width: 9px; height: 9px; border-width: 1.5px; vertical-align: -1px; }
 /* A quiet way somewhere else, under a step's main button */
-.side-link { justify-self: end; margin-top: -6px; font-size: 12.5px; color: var(--muted); text-decoration: none; }
-.side-link:hover { color: var(--accent); }
+.safe-options { position: relative; }
+.safe-options summary { display: flex; min-width: 36px; min-height: 36px; justify-content: center; padding: 6px; list-style: none; }
+.safe-options summary::-webkit-details-marker { display: none; }
+.safe-options .menu { top: auto; bottom: calc(100% + 6px); min-width: max-content; }
+.file-option:focus-within { outline: 2px solid var(--accent); }
 @media (max-width: 520px) {
   .proposer { grid-template-columns: max-content minmax(0, 1fr); grid-template-areas: 'addr who' '. where' '. act'; }
   .proposer .actions { justify-content: flex-start; margin-left: -8px; }
@@ -280,4 +283,3 @@ tr.details td { background: var(--bg); cursor: auto; }
   .signature-input textarea { font-size: 16px; height: 42px; }
 }
 /* A batch file picked from a link-like label */
-.file-link { cursor: pointer; }

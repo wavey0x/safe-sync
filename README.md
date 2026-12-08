@@ -77,8 +77,8 @@ Open the Safe again afterwards and the amber is gone: the same owners and thresh
 
 ### Proposers on every chain too
 
-Proposers (Safe{Wallet} delegates) propose transactions without being owners. **Set proposers**, under
-Continue, shows them on every chain at once, with the chains each one is missing from. Mark one to add
+Proposers (Safe{Wallet} delegates) propose transactions without being owners. Select your Safes, then
+open **More options** (•••) beside **Continue** and choose **Set proposers** to see them across chains. Mark one to add
 where it's missing, or to remove, or type a new one, then make every change in one go: a signature per
 proposer, no transaction, nothing to execute.
 

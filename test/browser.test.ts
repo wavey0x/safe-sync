@@ -563,6 +563,7 @@ test.skipIf(!enabled)("before any wallet: calls decoded by their contracts' veri
   await q.go(`${app}#${await encodeBatch({ title: 'Reserve', created: Date.now(), txs: [{ ...ordinary, data: configure(9n) }], labels: {}, src: null })}`)
   await q.until(`document.querySelector('.change .verified')`, 'the call looked up')
   expect(seen.map(askedFor)).toEqual([`${ONE} ${VAULT} abi,compilation.name`])
+  await q.until("document.querySelector('tr.click .refresh:not(:disabled)')", 'the ordinary batch finished reading the Safe service')
   await leave(q) // it reads the Safe service, as an ordinary batch does: the tests after this one count none
 }, 90_000)
 
@@ -780,6 +781,10 @@ test.skipIf(!enabled)('a legacy file too large for the address bar shares its co
         history[key] = (...args) => { if (String(args[2]).length > 65536) throw new Error('URL too long'); return original(...args) }
       }` })
     await p.go(app)
+    await p.until(`document.querySelector('summary[aria-label="More options"]')`, 'more Safe options')
+    expect(await p.js("return document.querySelector('.safe-options').open")).toBe(false)
+    await p.js(`document.querySelector('summary[aria-label="More options"]').click()`)
+    await p.until(`document.querySelector('details[open] input[type=file]')`, 'open a saved batch')
     await p.upload('input[type=file]', path)
     await p.until(`document.querySelector('.fingerprint')?.textContent === ${JSON.stringify(batchId(batch))}`, 'the batch from its file')
     return p
