@@ -1498,6 +1498,16 @@ const SELECTOR_TIP = "Not decoded: no verified ABI explains these exact bytes. C
 
 /** Decode with the verified ABI available for this chain and target. */
 const stepsOf = (tx: Omit<Tx, 'nonce'>) => describe(tx, (to, data) => verified.explain(tx.chainId, to, data))
+const targetOf = (s: Step, tx: Tx): Address => s.target === 'self' ? tx.safe : s.target
+/** Look up the calls being shown, including expanded details for a draft that failed preflight. */
+function reviewSteps(tx: Tx) {
+  const list = stepsOf(tx)
+  for (const s of list) {
+    if (s.look?.state === 'idle') verified.want(tx.chainId, targetOf(s, tx), s.data, true)
+  }
+  return list
+}
+const retryLookup = (s: Step, tx: Tx) => verified.lookup(tx.chainId, targetOf(s, tx), s.data, true, true)
 const decoding = (s: Step) => s.look?.state === 'idle' || s.look?.state === 'loading'
 const MAX_SHOWN = 300_000
 /** Shows (or hides) a verified contract's source under the call `where`: one request per contract, when asked. */
@@ -1567,7 +1577,8 @@ function argView(p: AbiParameter, v: unknown, c: ArgCtx): unknown {
   return html`<span class="mono wrap">${s}</span>`
 }
 /** Every decoded field, for the technical view: exact values, where an ABI came from, and the bytes of anything not decoded. */
-function steps(list: Step[], tx: Tx, labels: Record<string, string>) {
+function steps(tx: Tx, labels: Record<string, string>, retryInDetails = false) {
+  const list = reviewSteps(tx)
   const c: ArgCtx = { safe: tx.safe, labels, full: true }
   return html`<ol class="steps">${list.map((s, n) => html`<li>
     ${s.raw ? html`${decoding(s) ? busyLine('Decoding…') : html`<b class="bad" data-tip=${SELECTOR_TIP}>Not decoded</b>`} <span class="muted">selector</span> <span class="mono">${s.raw.slice(0, 10)}</span>` : html`<span class="fn">${s.fn}</span>`}
@@ -1576,14 +1587,15 @@ function steps(list: Step[], tx: Tx, labels: Record<string, string>) {
     ${s.value ? html` <span class="muted">with</span> ${s.value.toString()} wei` : nothing}
     ${s.args.length ? html`<div class="args">${s.args.map(a => html`<div><span class="muted">${a.name}</span> <span class="muted small">${a.param.type}</span> ${argView(a.param, a.value, c)}</div>`)}</div>` : nothing}
     ${s.from ? originView(s.from, `${tx.chainId}:${tx.safe}:${tx.nonce}:${n}`) : nothing}
-    ${s.raw ? html`<div class="small">${s.look && !decoding(s) ? html`<div class=${s.look.state === 'error' ? 'warn' : 'muted'}>${s.look.why}</div>` : nothing}<span class="muted">${(s.raw.length - 2) / 2} bytes</span>${copyButton(s.raw, 'Copy bytes')}<div class="mono wrap">${s.raw}</div></div>`
+    ${s.raw ? html`<div class="small">${s.look && !decoding(s) ? html`<div class=${s.look.state === 'error' ? 'warn' : 'muted'}>${s.look.why}
+        ${retryInDetails && s.look.state === 'error' ? html`<button class="ghost" @click=${() => retryLookup(s, tx)}>Retry lookup</button>` : nothing}</div>` : nothing}<span class="muted">${(s.raw.length - 2) / 2} bytes</span>${copyButton(s.raw, 'Copy bytes')}<div class="mono wrap">${s.raw}</div></div>`
       : s.from ? html`<div class="small muted">selector <span class="mono">${s.data.slice(0, 10)}</span>, ${(s.data.length - 2) / 2} bytes${copyButton(s.data, 'Copy bytes')}</div>` : nothing}
   </li>`)}</ol>`
 }
 
 /** What one Safe's transaction does, as exact steps: the detail behind each row. */
-const actionsView = (tx: Tx, labels: Record<string, string>) => html`<div class="actions-detail">
-  ${steps(stepsOf(tx), tx, labels)}
+const actionsView = (tx: Tx, labels: Record<string, string>, retryInDetails: boolean) => html`<div class="actions-detail">
+  ${steps(tx, labels, retryInDetails)}
   ${tx.operation === 1 ? html`<div class="muted small">The Safe delegates to ${argView({ type: 'address' }, tx.to, { safe: tx.safe, labels, full: true })}</div>` : nothing}
 </div>`
 
@@ -1611,24 +1623,18 @@ function callSummary(s: Step, labels: Record<string, string>, safe: Address) {
 
 const mostCommon = (xs: string[]) => [...xs.reduce((m, x) => m.set(x, (m.get(x) ?? 0) + 1), new Map<string, number>())].sort((a, b) => b[1] - a[1])[0]?.[0]
 
-/** The on-chain target of a step, including calls a Safe makes to itself. */
-const targetOf = (s: Step, tx: Tx): Address => s.target === 'self' ? tx.safe : s.target
-
 /** Review the ordered calls together when their decoded fields match. Each transaction also has its exact details. */
 function reviewView(txs: Tx[], labels: Record<string, string>) {
   const groups = new Map<string, { txs: Tx[]; lines: ReturnType<typeof callSummary>[] }>()
   for (const tx of txs) {
-    const list = stepsOf(tx)
-    for (const s of list) {
-      if (s.look?.state === 'idle') verified.want(tx.chainId, targetOf(s, tx), s.data, true)
-    }
+    const list = reviewSteps(tx)
     const lines = list.map(s => callSummary(s, labels, tx.safe)), key = JSON.stringify(lines.map(l => l.key))
     const group = groups.get(key)
     if (group) group.txs.push(tx)
     else groups.set(key, { txs: [tx], lines })
   }
   const retry = (s: Step, group: Tx[]) => {
-    for (const tx of group) void verified.lookup(tx.chainId, targetOf(s, tx), s.data, true, true)
+    for (const tx of group) void retryLookup(s, tx)
   }
   return [...groups.values()].map(g => html`<div class="change">
     ${groups.size > 1 ? html`<div class="muted small">On ${plural(g.txs.length, 'Safe')}: ${g.txs.map(tx => chainChip(tx.chainId))}</div>` : nothing}
@@ -1971,7 +1977,7 @@ function reviewStage() {
         <td>${p.tx ? disclose(open, `Details for ${chainName(p.chainId)}`, toggle) : nothing}</td>
       </tr>
       ${open ? html`<tr class="details"><td></td><td colspan="4">
-        ${actionsView(p.tx!, labels)}
+        ${actionsView(p.tx!, labels, k !== 'ready')}
       </td></tr>` : nothing}`
     })}</tbody></table></div>
     `}
@@ -2135,7 +2141,7 @@ function progressView() {
         <div class="hashes"><span class="muted">safeTxHash</span><span class="mono">${cur.hash}</span></div>
         ${cur.mode === 'onchain' ? html`
         <div class="hashes"><span class="muted">transaction</span><span>approveHash(safeTxHash) on this Safe, from your account${cur.approveCost !== undefined ? `: about ${amount(cur.approveCost)} ${chainOf(cur.tx.chainId)?.symbol ?? 'ETH'} in gas` : ''}. It's public and stays on-chain.</span></div>
-        <div class="hashes"><span class="muted">what it approves</span>${steps(stepsOf(cur.tx), cur.tx, S.batch?.labels ?? {})}</div>` : html`
+        <div class="hashes"><span class="muted">what it approves</span>${steps(cur.tx, S.batch?.labels ?? {})}</div>` : html`
         <div class="hashes"><span class="muted">domain hash</span><span class="mono">${domainHash(cur.tx)}</span></div>
         <div class="hashes"><span class="muted">message hash</span><span class="mono">${messageHash(cur.tx)}</span></div>`}
       </div>` : nothing}`
@@ -2210,7 +2216,7 @@ function batchView() {
         </td>
       </tr>
       ${r.open ? html`<tr class="details"><td></td><td colspan="4">
-        <div class="actions-detail">${steps(stepsOf(r.tx), r.tx, b.labels)}</div>
+        <div class="actions-detail">${steps(r.tx, b.labels)}</div>
         <div class="kv">
           <span>network</span><span>${chainName(r.tx.chainId)} <span class="muted">(chain ${r.tx.chainId})</span></span>
           <span>Safe</span>${copyable(r.tx.safe, 'Copy address')}

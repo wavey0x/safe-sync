@@ -602,6 +602,32 @@ test.skipIf(!enabled)("composing: Review decodes the draft's calls by itself how
   await leave(p)
 }, 60_000)
 
+test.skipIf(!enabled)('opening a draft that failed preflight still decodes its calls', async () => {
+  const abi = parseAbi(['function approveHash(bytes32 hash)'])
+  const data = encodeFunctionData({ abi, functionName: 'approveHash', args: [`0x${'ab'.repeat(32)}`] })
+  const p = await chrome.page()
+  let offline = true
+  const asked = await fakeSourcify(p, (chainId, address) => offline ? undefined
+    : { body: { chainId: String(chainId), address, runtimeMatch: 'exact_match', abi } })
+  await p.go(app)
+  await p.click('Continue with 3 Safes')
+  await p.click('Other transaction')
+  // The Safe isn't one of its own owners, so this call fails the simulation.
+  await p.type('textarea[aria-label="Transaction to copy"]', JSON.stringify({ transactions: [{ to: sb.team, value: '0', data }] }))
+  await p.until(`/from a Transaction Builder file/.test(document.body.innerText)`, 'the source read')
+  await p.click('Review 3 Safes')
+  await p.until(`/3 need attention/.test(document.body.innerText)`, 'all simulations failed')
+  await p.js(`document.querySelector('button[aria-label^="Details for"]').click()`)
+  await p.until(`document.querySelector('tr.details')?.innerText.includes('Retry lookup')`, 'the expanded call tried its lookup')
+  expect(asked).toHaveLength(1)
+  offline = false
+  await p.click('Retry lookup')
+  await p.until(`document.querySelector('tr.details .fn')?.textContent === 'approveHash'`, 'the failed draft decoded')
+  expect(asked).toHaveLength(2)
+  expect(await p.js(`return !!document.querySelector('main .change')`)).toBe(false)
+  await leave(p)
+}, 45_000)
+
 /** A transaction that does nothing but take the Safe's nonce: `to` tells two of them apart. */
 const noop = async (chainId: number, to: Address = sb.team): Promise<Tx> => ({ chainId, safe: sb.team, nonce: (await readSafe(chainId, sb.team)).nonce, to, value: '0', data: '0x', operation: 0 })
 const addLinks = async (p: Page, text: string, says: string) => {
