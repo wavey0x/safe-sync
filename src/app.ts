@@ -68,7 +68,7 @@ type Endpoint = 'rpc' | 'service'
 type Edit = { text: string; state: 'typing' | 'checking' | 'saved' | 'bad'; note?: string } // a Settings field being saved
 // queue: other transactions queued at or after the on-chain nonce. same: this very transaction is one of them.
 type Prep = Prepared & { queue?: Queued[]; same?: boolean; checking?: boolean }
-type Stage = 1 | 2 | 3 // Safe, Build Txn, Review
+type Stage = 1 | 2 | 3 // Safe, Action, Review
 /** One Safe's proposers as its Safe service lists them; `list` stays shown while it's read again. */
 type ProposerRead = { list?: svc.Delegation[]; error?: string; reading?: boolean }
 
@@ -269,7 +269,7 @@ const validOwner = (s: string) => isAddress(s) || /^[a-z0-9-]+(\.[a-z0-9-]+)*\.e
 
 // ---------------------------------------------------------------- compose: stages
 
-/** Build Txn needs a selected Safe; Review also needs a complete change. */
+/** Action needs a selected Safe; Review also needs a complete change. */
 const reachable = (n: Stage) => n === 1 || (selected().length > 0 && (n === 2 || !actionsFor().errors.length))
 
 /** Each move is a browser history entry, so the browser's Back and Forward step through the stages too. */
@@ -281,6 +281,7 @@ function goTo(n: Stage) {
   history.pushState({ stage: n, prev: S.stage }, '', location.pathname + location.search)
   if (n === 3 && S.stage !== 3) verified.beginReview()
   S.stage = n; S.errors = []
+  if (n === 2) restoreSource()
   resume(); update(); scrollTo(0, 0)
 }
 
@@ -293,10 +294,18 @@ function resume() {
 
 // ---------------------------------------------------------------- compose: replicate a transaction
 
+function restoreSource() {
+  if (S.stage > 1 && S.d.mode === 'replicate' && S.d.source && !S.lines) return loadSource()
+}
+
+let sourceRead = 0
 async function loadSource() {
-  const src = S.d.source.trim()
-  if (!src) return void (S.lines = '')
-  const current = () => S.d.source.trim() === src // a slower answer for an older paste must not land
+  const read = ++sourceRead, draft = S.d, src = draft.source.trim(), signing = draft.signing
+  // A late response belongs to the draft, editor and approval method that requested it.
+  const current = () => read === sourceRead && S.mode === 'compose' && S.stage > 1 &&
+    S.d === draft && draft.mode === 'replicate' && draft.signing === signing && draft.source.trim() === src
+  S.loadingSource = false
+  if (!src) { S.lines = ''; S.sourceNote = ''; S.errors = []; update(); return }
   if (S.d.loaded?.source === src) { S.lines = S.d.loaded.lines; S.sourceNote = S.d.loaded.note; S.errors = []; return edited() }
   S.loadingSource = true; update()
   try {
@@ -317,7 +326,7 @@ async function loadSource() {
     }
     S.errors = []; S.d.loaded = { source: src, lines: S.lines, note: S.sourceNote }
   } catch (e) { if (!current()) return; S.lines = ''; S.sourceNote = ''; S.errors = [msg(e)] }
-  finally { if (current()) S.loadingSource = false }
+  finally { if (read === sourceRead) { S.loadingSource = false; update() } }
   edited()
 }
 
@@ -1418,9 +1427,9 @@ function edit() {
   const src = S.batch.src as Partial<Draft> | null
   S.d = { ...asDraft(src && typeof src === 'object' ? src : {}), signing: signingOf(S.batch) } // the link's header decides
   history.pushState({ stage: 2 }, '', location.pathname + location.search)
-  S.mode = 'compose'; S.stage = 2; S.found = []; edited()
+  S.mode = 'compose'; S.stage = 2; S.found = []; S.lines = ''; S.sourceNote = ''; edited()
   lookupAll().then(resume)
-  if (S.d.mode === 'replicate' && S.d.source) loadSource()
+  restoreSource()
 }
 
 // ---------------------------------------------------------------- view helpers
@@ -1706,15 +1715,17 @@ function ownersEditor() {
     <div class="row">
       <button class="ghost" @click=${() => { S.d.owners.push({ to: '' }); changed() }}>+ Add owner</button>
       <span class="grow"></span>
-      <label class="check">Threshold <span class="select"><select @change=${(e: any) => { S.d.threshold = Number(e.target.value); changed() }}>
+      <label class="check">Threshold <span class="select"><select aria-label="Threshold" @change=${(e: any) => { S.d.threshold = Number(e.target.value); changed() }}>
         ${Array.from({ length: Math.max(t.owners.length, t.threshold) }, (_, i) => html`<option .selected=${i + 1 === t.threshold} value=${i + 1}>${i + 1}</option>`)}
       </select></span> of ${t.owners.length}</label>
     </div>`
 }
 
 function replicateEditor() {
+  // A Safe{Wallet} link is looked up in the Safe service: a link or on-chain draft takes Transaction Builder JSON.
+  const placeholder = S.d.signing === 'service' ? 'Safe{Wallet} transaction link, or Transaction Builder JSON' : 'Transaction Builder JSON'
   return html`
-    <textarea rows="3" spellcheck="false" aria-label="Transaction to copy" placeholder="Safe{Wallet} transaction link, or Transaction Builder JSON"
+    <textarea rows="3" spellcheck="false" aria-label="Transaction to copy" placeholder=${placeholder}
       .value=${live(S.d.source)} @input=${(e: any) => { S.d.source = e.target.value; S.lines = ''; edited(); loadSource() }}></textarea>
     ${S.lines ? html`<div class="small good">✓ ${S.sourceNote}</div>` : nothing}`
 }
@@ -1798,7 +1809,7 @@ function proposerAction() {
     a && r ? `Add ${a}, remove ${r}` : a ? `Add ${plural(a, 'proposer')}` : `Remove ${plural(r, 'proposer')}`}</button>`
 }
 
-const STAGES = ['Safe', 'Build Txn', 'Review']
+const STAGES = ['Safe', 'Action', 'Review']
 function stageBar(stage: Stage) {
   return html`<nav class="stages" aria-label="Steps">${STAGES.map((label, i) => {
     const n = (i + 1) as Stage
@@ -1811,30 +1822,15 @@ const footer = (back: Stage | 0, next: TemplateResult) =>
   html`<div class="footer">${back ? html`<button class="ghost" @click=${() => goTo(back)}>← Back</button>` : nothing}<span class="grow"></span>${next}</div>`
 const errorList = () => (S.errors.length ? html`<div class="errors">${S.errors.map(e => html`<div>${e}</div>`)}</div>` : nothing)
 
-function closeSafeOptions(restoreFocus = false) {
-  const options = document.querySelector<HTMLDetailsElement>('.safe-options[open]')
-  if (!options) return
-  options.open = false
-  if (restoreFocus) options.querySelector('summary')?.focus()
-}
-document.addEventListener('click', e => { if (!(e.target as Element).closest?.('.safe-options')) closeSafeOptions() })
-
 function safeStage() {
-  const n = selected().length, link = n ? proposersLink(selected()) : ''
+  const n = selected().length
+  // A saved batch already has its Safes, calls and approval method: opening one needs no Safe selected.
   return html`<section class="card">
     ${safesBody()}
     ${errorList()}
-    ${footer(0, html`${!n && S.looking.size ? waitButton('Searching every chain…')
-      : html`<button class="primary" ?disabled=${!n} @click=${() => goTo(2)}>Continue${n ? ` with ${plural(n, 'Safe')}` : ''}</button>`}
-      <details class="safe-options" @keydown=${(e: KeyboardEvent) => { if (e.key === 'Escape') closeSafeOptions(true) }}
-        @focusout=${(e: FocusEvent) => { if (e.relatedTarget instanceof Node && !(e.currentTarget as Element).contains(e.relatedTarget)) closeSafeOptions() }}>
-        <summary class="button ghost" aria-label="More options" title="More options"><span aria-hidden="true">•••</span></summary>
-        <div class="menu">
-          ${n ? html`<a class="button ghost" href=${link} @click=${(e: Event) => { e.preventDefault(); history.pushState({ proposers: true }, '', link); route() }}>Set proposers</a>` : nothing}
-          <label class="button ghost file-option">Open a batch file<input class="sr-only" type="file" accept=".txt,text/plain"
-            @change=${(e: Event) => { closeSafeOptions(true); void openFile(e) }}></label>
-        </div>
-      </details>`)}
+    ${footer(0, html`<label class="file-option">Open a batch file<input class="sr-only" type="file" accept=".txt,text/plain" @change=${(e: Event) => void openFile(e)}></label>
+      ${!n && S.looking.size ? waitButton('Searching every chain…')
+      : html`<button class="primary" ?disabled=${!n} @click=${() => goTo(2)}>Continue${n ? ` with ${plural(n, 'Safe')}` : ''}</button>`}`)}
   </section>`
 }
 
@@ -1871,12 +1867,12 @@ const SIGNING_TEXT: Record<Signing, { label: string; about: string; signer: stri
     about: "Each signer sends an approveHash transaction to each Safe and pays its gas. Approvals are public and stay on-chain, so anyone can count them. Nothing goes to the Safe service.",
     signer: "Each approval is public and costs gas. Safe Sync reads approvals directly from the Safe." },
 }
-/** Chosen before Review builds anything, and changeable there: a change builds the Safes' transactions again. */
+/** Chosen once, at Action, before Review builds anything: Back from Review changes it, and Review builds again. */
 function signingChoice() {
   const set = (m: Signing) => {
     if (S.d.signing === m) return
     S.d.signing = m; S.errors = []; edited(); resume()
-    if (S.d.mode === 'replicate' && S.d.source && !S.lines) loadSource()
+    restoreSource()
   }
   return html`<div class="signing">
     <div class="row"><span class="grow">Collect approvals</span><span class="segs">${SIGNINGS.map(m =>
@@ -1885,12 +1881,30 @@ function signingChoice() {
   </div>`
 }
 
+/**
+ * Action: Manage owners and Repeat transaction pick the editor shown here at once. Manage proposers opens the proposers
+ * page for these Safes, which reads the Safe service whatever this draft's approval method: nothing is read before it's
+ * opened, and its Back returns here with the selection and draft as they were.
+ */
 function changeStage() {
-  const mode = (m: Draft['mode'], label: string) => html`<button class=${S.d.mode === m ? 'seg on' : 'seg'} aria-pressed=${S.d.mode === m} @click=${() => { S.d.mode = m; edited() }}>${label}</button>`
+  const pick = (m: Draft['mode']) => {
+    if (S.d.mode === m) return
+    S.d.mode = m; S.errors = []; edited() // the other editor's complaint doesn't carry over
+    // A source kept from before shows as read, as on a reload. Only the Safe service draft may look a link up.
+    restoreSource()
+  }
+  const mode = (m: Draft['mode'], label: string) => html`<button class=${S.d.mode === m ? 'seg on' : 'seg'} aria-pressed=${S.d.mode === m} @click=${() => pick(m)}>${label}</button>`
+  const link = proposersLink(selected())
+  const toProposers = (e: MouseEvent) => {
+    if (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return // a new tab or window opens the link as it is
+    e.preventDefault(); history.pushState({ proposers: true }, '', link); route()
+  }
   return html`<section class="card">
-    <div class="row"><span class="segs">${mode('owners', 'Owners')}${mode('replicate', 'Other transaction')}</span></div>
-    ${S.d.mode === 'owners' ? ownersEditor() : replicateEditor()}
-    ${signingChoice()}
+    <div class="row choices">
+      <span class="segs">${mode('owners', 'Manage owners')}${mode('replicate', 'Repeat transaction')}</span>
+      <a class="button ghost" href=${link} @click=${toProposers}>Manage proposers <span class="small">via Safe service</span></a>
+    </div>
+    ${S.d.mode === 'owners' ? html`${ownersEditor()}${signingChoice()}` : html`${signingChoice()}${replicateEditor()}`}
     ${errorList()}
     ${footer(1, S.d.mode === 'replicate' && S.loadingSource ? waitButton('Loading the transaction…')
       : html`<button class="primary" ?disabled=${S.d.mode === 'replicate' && !S.lines} @click=${() => goTo(3)}>Review ${plural(selected().length, 'Safe')}</button>`)}
@@ -1969,6 +1983,8 @@ function reviewStage() {
       ${synced.length ? html`<span class="muted">${synced.length} already in sync</span>` : nothing}
       ${attention.length ? html`<span class="bad">${attention.length} need${attention.length === 1 ? 's' : ''} attention</span>` : nothing}
       ${loading.length ? html`<span class="muted">${loading.length} checking…</span>` : nothing}
+      <span class="review-method small"><span class="muted">Approvals</span>
+        <b>${SIGNING_TEXT[S.d.signing].label}</b>${S.d.signing === 'onchain' ? html`<span class="muted"> · gas required</span>` : nothing}</span>
     </div>
     ${ready.length ? reviewView(ready.map(p => p.tx!), labels) : nothing}
     ${!viaService && ready.length ? html`<div class="small warn">Each Safe's on-chain nonce is used. Without the Safe service, nothing queued there or elsewhere is checked: a transaction already at the same nonce competes with this one, so agree on nonces with the other owners.</div>` : nothing}
@@ -1996,7 +2012,6 @@ function reviewStage() {
       </td></tr>` : nothing}`
     })}</tbody></table></div>
     `}
-    ${signingChoice()}
     ${S.link ? html`<input readonly class="mono small" aria-label="Signing link" .value=${live(S.link)} @focus=${(e: any) => e.target.select()}>` : nothing}
     ${errorList()}
     ${footer(2, html`
@@ -2437,7 +2452,7 @@ function route() {
   S.mode = 'compose'; S.errors = file ? ['Open your saved batch file again to resume.'] : []
   S.stage = ([1, 2, 3].includes(history.state?.stage) ? history.state.stage : 1) as Stage
   update()
-  Promise.all([S.found.length ? null : lookupAll(), S.d.mode === 'replicate' && S.d.source && !S.lines ? loadSource() : null]).then(resume)
+  Promise.all([S.found.length ? null : lookupAll(), restoreSource()]).then(resume)
 }
 // Leaving a link fires both events: each one handles its own direction, so a move routes once.
 window.addEventListener('hashchange', () => { if (location.hash) route() })

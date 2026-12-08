@@ -185,8 +185,8 @@ try {
   // 6. Proposers: the sandbox's keeper bot is missing on three chains, so it's marked to add there, and a new one everywhere.
   await as(OWNERS[3].address)
   await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 })
-  await js(`document.querySelector('summary[aria-label="More options"]').click()`)
-  await js(`[...document.querySelectorAll('details[open] a')].find(a => a.textContent === 'Set proposers').click()`)
+  await click('Continue')
+  await js(`document.querySelector('main a[href*="#proposers/"]').click()`)
   await until(`[...document.querySelectorAll('main button')].some(b => b.textContent.trim() === 'Add to 3')`, 'the proposers')
   await js(`[...document.querySelectorAll('main button')].find(b => b.textContent.trim() === 'Add to 3').click()
   for (const [label, v] of [['Proposer to add', '0xdF3e18d64BC6A983f673Ab319CCaE4f1a57C7097'], ['Its label', 'Deployer']]) {

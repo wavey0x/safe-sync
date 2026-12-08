@@ -23,7 +23,8 @@ travel in links or approvals go on-chain (see [Without the Safe service](#withou
 ### 1. See the drift
 
 Paste the Safe's address. Safe Sync finds it on every chain and marks the odd ones out in amber. Click
-a chain to leave it out.
+a chain to leave it out, then choose **Continue**. If you already have a Safe Sync batch file,
+**Open a batch file** takes you straight to its signing page with the signatures it contains.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/1-drift-dark.png">
@@ -32,9 +33,9 @@ a chain to leave it out.
 
 ### 2. Set the target
 
-Choose the owners and threshold every chain should end up with. It starts from the most common setup;
-swap, add or remove owners from there. Below them, choose how approvals come back: through the Safe
-service, or one of the [two ways without it](#without-the-safe-service).
+On **Action**, **Manage owners** starts with the most common owner and threshold setup. Swap, add or
+remove owners to set the target. Choose how to collect approvals here, through the Safe service or one
+of the [two ways without it](#without-the-safe-service).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/2-target-dark.png">
@@ -46,7 +47,8 @@ service, or one of the [two ways without it](#without-the-safe-service).
 Each Safe is compared with the target on its own and gets only the calls it's missing. Here base was
 half rotated, bnb had dropped a signer without adding the new one, mantle had an extra owner and arb1
 a lower threshold. Linea already matches, so it's skipped. In this sandbox screenshot, local ABI fixtures
-stand in for Sourcify. The review shows the function and every encoded argument for each group of calls.
+stand in for Sourcify. Review shows the selected approval method and the function and arguments for
+each group of calls. Use **Back** to edit the draft.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/3-review-dark.png">
@@ -77,8 +79,8 @@ Open the Safe again afterwards and the amber is gone: the same owners and thresh
 
 ### Proposers on every chain too
 
-Proposers (Safe{Wallet} delegates) propose transactions without being owners. Select your Safes, then
-open **More options** (•••) beside **Continue** and choose **Set proposers** to see them across chains. Mark one to add
+Proposers (Safe{Wallet} delegates) propose transactions without being owners. On **Action**, choose
+**Manage proposers** to read the selected Safes’ proposers from the Safe service. Mark one to add
 where it's missing, or to remove, or type a new one, then make every change in one go: a signature per
 proposer, no transaction, nothing to execute.
 
@@ -92,9 +94,8 @@ click once.
 
 ### Without the Safe service
 
-At Build Txn, and again at Review, the proposer chooses how approvals come back. **Safe service** is the
-default described above. The other two never contact a Safe service, to prepare, sign, show progress or
-execute:
+Choose the approval method on **Action**. **Safe service** is the default. The other two collect
+approvals independently of the Safe service.
 
 - **Share by link.** Paste a Safe Sync link or raw signature into **Paste a link or signature**.
   The app checks it, merges new signatures and updates the address bar. You can do this without a
@@ -150,8 +151,8 @@ downloads source files on demand. Safe state and simulations use the configured 
   and how many owners have signed it; replacing one takes its nonce and leaves the rest of the queue.
 - **A stopped chain isn't signed for.** A chain with no block for six hours, or an RPC stuck on an old
   one, shows as stopped rather than as the Safe it last held.
-- **Not only owners.** *Other transaction* takes a Safe{Wallet} transaction link or Transaction Builder
-  JSON and repeats it on every Safe.
+- **Repeat transaction** uses Transaction Builder JSON to repeat the calls on each selected Safe.
+  With **Safe service** selected, you can also paste a Safe{Wallet} transaction link.
 - **Proposers** can propose a link's transactions; their signature doesn't count toward the threshold.
   Like Safe{Wallet}, Safe Sync lists the ones named for that Safe, not the ones an owner named for all of
   its Safes.
