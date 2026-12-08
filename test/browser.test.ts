@@ -285,24 +285,56 @@ async function leave(p: Page) {
   await p.until(`location.href === 'about:blank'`, 'the page left')
   sb.service.requests.length = 0
 }
+type Answer = { status?: number; body?: unknown } | undefined
 /**
- * A fake Sourcify for this page: `answer` gives each request's status and body, or undefined to fail it as offline.
+ * A fake Sourcify for this page: `answer` gives each request's status and body, or undefined to fail it as offline. An
+ * answer may be a promise: the request waits for it, as a slow or throttled Sourcify's would.
  * Returns every request it saw, with its headers.
  */
-async function fakeSourcify(p: Page, answer: (chainId: number, address: string, fields: string) => { status?: number; body?: unknown } | undefined) {
+async function fakeSourcify(p: Page, answer: (chainId: number, address: string, fields: string) => Answer | Promise<Answer>) {
   const asked: { url: URL; headers: Record<string, string>; method: string }[] = []
-  p.on('Fetch.requestPaused', ({ requestId, request }) => {
+  p.on('Fetch.requestPaused', async ({ requestId, request }) => {
     const url = new URL(request.url)
     if (url.hostname !== 'sourcify.dev') return p.cdp('Fetch.continueRequest', { requestId })
     asked.push({ url, headers: request.headers, method: request.method })
     const [, , , , chainId, address] = url.pathname.split('/') // /server/v2/contract/{chainId}/{address}
-    const a = answer(Number(chainId), address, url.searchParams.get('fields') ?? '')
+    const a = await answer(Number(chainId), address, url.searchParams.get('fields') ?? '')
     if (!a) return p.cdp('Fetch.failRequest', { requestId, errorReason: 'NameNotResolved' })
     return p.cdp('Fetch.fulfillRequest', { requestId, responseCode: a.status ?? 200, body: Buffer.from(JSON.stringify(a.body ?? {})).toString('base64'),
       responseHeaders: [{ name: 'content-type', value: 'application/json' }, { name: 'access-control-allow-origin', value: '*' }] })
   })
   await p.cdp('Fetch.enable', { patterns: [{ urlPattern: 'https://sourcify.dev/*' }] })
   return asked
+}
+/** What a Sourcify request asked for: "chainId address fields". */
+const askedFor = (a: { url: URL }) => `${a.url.pathname.split('/').slice(4).join(' ')} ${a.url.searchParams.get('fields')}`
+/** Sourcify learns a chain, an address and the fields wanted: never anything else the page holds, nor where it is. */
+function expectPrivate(asked: { url: URL; headers: Record<string, string>; method: string }[], secrets: string[]) {
+  for (const a of asked) {
+    expect([a.method, [...a.url.searchParams.keys()], a.url.hash]).toEqual(['GET', ['fields'], ''])
+    expect(Object.keys(a.headers).map(h => h.toLowerCase()).filter(h => ['referer', 'cookie', 'authorization'].includes(h))).toEqual([])
+    for (const secret of secrets) expect(a.url.href.toLowerCase()).not.toContain(secret.toLowerCase())
+  }
+}
+type Summary = { text: string; undecoded: boolean; alarm: boolean; retry: number; verified: number }
+/**
+ * The review's summaries, one per group of Safes: its text, whether it's marked as not decoded, anything alarming in it
+ * (a red or amber mark), its Retry lookup buttons and its verified calls.
+ */
+const summaries = (p: Page): Promise<Summary[]> => p.js(`return [...document.querySelectorAll('.change')].map(c => ({
+  text: c.innerText.replace(/\\s+/g, ' '), undecoded: !!c.querySelector('.undecoded'), alarm: !!c.querySelector('.bad, .warn, .undecoded'),
+  retry: [...c.querySelectorAll('button')].filter(b => b.textContent.trim() === 'Retry lookup').length, verified: c.querySelectorAll('.verified').length }))`)
+/**
+ * Nothing review-wide about lookups: no banner of calls not decoded (a mark belongs to its summary), no button to load
+ * verified details, no Retry lookup outside a summary, no dialog.
+ */
+async function expectNoReviewWideLookupUi(p: Page) {
+  expect(await p.js(`return {
+    stray: [...document.querySelectorAll('.undecoded')].filter(e => !e.closest('.change')).length,
+    load: !!${p.button('Load verified details')},
+    retry: [...document.querySelectorAll('button')].filter(b => b.textContent.trim() === 'Retry lookup' && !b.closest('.change')).length,
+    dialog: !!document.querySelector('dialog[open], [role=dialog], [aria-modal=true]'),
+  }`)).toEqual({ stray: 0, load: false, retry: 0, dialog: false })
 }
 
 test.skipIf(!enabled)('owner calls use the common verified ABI review and group by exact calldata', async () => {
@@ -323,16 +355,16 @@ test.skipIf(!enabled)('owner calls use the common verified ABI review and group 
     if (address === implementation) return { body: { ...base, abi, compilation: { name: 'Safe' } } }
     throw new Error('Unexpected Sourcify target ' + address)
   })
+  // Nobody connects a wallet or clicks anything: the review looks its contracts up by itself.
   await p.go(`${app}#${await encodeBatch(batch)}`)
-  await p.until(p.button('Load verified details'), 'optional ABI lookup')
-  expect(requests).toHaveLength(0)
-  const summary = () => p.js("return [...document.querySelectorAll('.change')].map(el => el.innerText.replace(/\\s+/g,' '))") as Promise<string[]>
-  expect((await summary()).join(' ')).toContain(first.slice(0, 10))
-  expect((await summary()).join(' ')).not.toContain('swapOwner')
-  await p.click('Load verified details')
-  await p.until("document.querySelectorAll('.change .verified').length === 4 && document.querySelector('.undecoded')", 'each distinct interpretation and one unknown call')
-  const groups = await summary()
+  await p.until("document.querySelectorAll('.change .verified').length === 4 && document.querySelector('.change .undecoded')", 'each distinct interpretation and one unknown call')
+  expect(await p.js(`return !!${p.button('Connect wallet')}`)).toBe(true)
+  await expectNoReviewWideLookupUi(p)
+  const marks = await summaries(p), groups = marks.map(s => s.text)
   expect(groups).toHaveLength(5)
+  // Only the summary whose call stays unknown is marked, and it says so in place of a function.
+  expect(marks.map(s => s.undecoded)).toEqual([false, false, true, false, false])
+  expect(marks.map(s => s.verified)).toEqual([1, 1, 0, 1, 1])
   expect(groups[0]).toContain('swapOwner(prevOwner')
   expect(groups[0]).toContain(short(A0.address))
   expect(groups[1]).toContain(short(A4.address))
@@ -340,19 +372,81 @@ test.skipIf(!enabled)('owner calls use the common verified ABI review and group 
     expect(group).toContain('oldOwner'); expect(group).toContain('newOwner')
     expect(group).toContain('this Safe'); expect(group).not.toContain('Outgoing')
   }
-  expect(groups[2]).toContain('Unknown call')
+  expect(groups[2]).toContain(`Unknown call selector ${first.slice(0, 10)}`)
+  expect(groups[2]).not.toContain('swapOwner')
+  expect(groups.join(' ')).not.toContain('Decoding')
   expect(groups[3]).toContain('prevOwner this Safe')
   expect(groups[4]).toContain('prevOwner ' + short(A0.address))
   expect(groups[4]).not.toContain('this Safe')
-  expect(requests).toHaveLength(4) // two contracts on ONE, plus its proxy resolution; one missing contract on TWO
-  expect(requests.every(r => !r.url.toString().includes(first.slice(2, 10)) && r.url.hash === '')).toBe(true)
+  // Two contracts on ONE, plus its proxy resolution; one missing contract on TWO. Five Safes, still one request each.
+  expect(requests.map(askedFor).sort()).toEqual([`${ONE} ${safe} abi,compilation.name`, `${ONE} ${safe} proxyResolution`, `${ONE} ${implementation} abi,compilation.name`, `${TWO} ${safe} abi,compilation.name`].sort())
+  expectPrivate(requests, [first.slice(2, 10), first.slice(10), second.slice(10), safeTxHash(txs[0]).slice(2)])
   await p.js("document.querySelector('button[aria-label^=\"Details for\"]').click()")
   const detail = await p.js("return document.querySelector('tr.details').innerText")
   for (const value of ['swapOwner', 'prevOwner', A0.address, A1.address, EXECUTOR.address, implementation.slice(0, 6), 'View verified source']) expect(detail).toContain(value)
   await leave(p)
 }, 45_000)
 
-test.skipIf(!enabled)("before any wallet: calls decoded by their contracts' verified ABIs, from Sourcify only once a link batch asks, anything else flagged with its bytes", async () => {
+test.skipIf(!enabled)('a slow Sourcify: each call reads Decoding… with no warning until it answers, four contracts at a time, then each call verified or marked unknown', async () => {
+  sb.service.requests.length = 0
+  const MULTISEND = '0x40A2aCCbd92BCA938b02010E17A5b8929b49130D'
+  const [VAULT, UNKNOWN, ...MANY] = ['a1', 'a2', 'b1', 'b2', 'b3', 'b4', 'b5', 'b6'].map(b => getAddress(`0x${b.repeat(20)}`))
+  const abi = parseAbi(['function configureReserve(address reserve, uint256 limit)'])
+  const configure = (at: Address, limit: bigint) => encodeFunctionData({ abi, functionName: 'configureReserve', args: [at, limit] })
+  const tx = (chainId: number, to: Address, data: Hex, operation: 0 | 1): Tx => ({ chainId, safe: sb.team, nonce: 0, to, value: '0', data, operation })
+  // A call, a delegatecall Sourcify has no record for, and six calls to six contracts: one Safe each.
+  const txs = [tx(ONE, VAULT, configure(VAULT, 11n), 0), tx(TWO, UNKNOWN, '0x12345678', 1),
+    tx(THREE, MULTISEND, packMultiSend(MANY.map((to, i) => ({ to, value: 0n, data: configure(to, BigInt(i)) }))), 1)]
+  const answer = (chainId: number, address: string): Answer => address.toLowerCase() === UNKNOWN.toLowerCase() ? { status: 404 }
+    : { body: { chainId: String(chainId), address, match: 'exact_match', runtimeMatch: 'exact_match', abi, compilation: { name: 'Reserve' } } }
+  const all = [`${ONE} ${VAULT}`, `${TWO} ${UNKNOWN}`, ...MANY.map(a => `${THREE} ${a}`)].map(w => `${w} abi,compilation.name`).sort()
+  // The link carries a signature: neither it nor anything else of the link reaches Sourcify.
+  const batch: Batch = { title: 'Slow', created: Date.now(), txs, labels: {}, src: null, signing: 'link' }
+  const sig = await A1.sign({ hash: safeTxHash(txs[0]) }), fragment = `${await encodeBatch(batch)}.${encodeSigs(batch, [{ i: 0, owner: A1.address, sig }])}`
+
+  const p = await chrome.page()
+  let release!: () => void
+  const throttled = new Promise<void>(r => (release = r))
+  const asked = await fakeSourcify(p, async (chainId, address) => { await throttled; return answer(chainId, address) })
+  await p.go(`${app}#${fragment}`)
+  // Held: every call reads as being decoded, neutrally, a delegatecall as one. Nothing is flagged unknown yet, no
+  // lookup has failed, and nothing asks to be clicked.
+  await p.until(`document.querySelectorAll('.change').length === 3 && [...document.querySelectorAll('.change')].map(c => c.innerText).join(' ').split('Decoding').length - 1 === 8`, 'eight calls decoding')
+  for (let i = 0; asked.length < 4; i++) { if (i > 100) throw new Error('No requests held'); await Bun.sleep(50) }
+  const pending = await summaries(p)
+  expect(pending.map(s => (s.text.match(/Decoding…/g) ?? []).length)).toEqual([1, 0, 6])
+  expect(pending.map(s => (s.text.match(/Decoding delegatecall…/g) ?? []).length)).toEqual([0, 1, 0])
+  expect(pending.map(s => [s.alarm, s.retry, s.verified])).toEqual([[false, 0, 0], [false, 0, 0], [false, 0, 0]])
+  expect(pending.map(s => s.text).join(' ')).not.toMatch(/Unknown|isn't decoded|couldn't/)
+  await expectNoReviewWideLookupUi(p)
+  expect(await p.js(`return !!${p.button('Connect wallet')}`)).toBe(true)
+  // Eight contracts, but Sourcify is asked about four at once: the rest wait their turn.
+  expect(asked).toHaveLength(4)
+
+  release()
+  await p.until(`document.querySelectorAll('.change .verified').length === 7 && document.querySelector('.change .undecoded') && !/Decoding/.test(document.querySelector('main section').innerText)`, 'every call decoded or unknown')
+  const done = await summaries(p)
+  expect(done.map(s => [s.undecoded, s.retry, s.verified])).toEqual([[false, 0, 1], [true, 0, 0], [false, 0, 6]])
+  const call = (to: Address, limit: number | bigint) => new RegExp(`configureReserve\\(reserve ${short(to)} ?, limit ${limit}\\) on ${short(to)}`)
+  expect(done[0].text).toMatch(call(VAULT, 11n))
+  expect(done[1].text).toContain(`Unknown delegatecall selector 0x12345678 on ${short(UNKNOWN)}`)
+  for (const [i, to] of MANY.entries()) expect(done[2].text).toMatch(call(to, i))
+  await expectNoReviewWideLookupUi(p)
+  // Each contract once, however often the review drew itself while waiting.
+  expect(asked.map(askedFor).sort()).toEqual(all)
+  expectPrivate(asked, [sb.team.slice(2), sig.slice(2, 42), fragment.slice(0, 40), fragment.slice(-40), safeTxHash(txs[0]).slice(2), configure(VAULT, 11n).slice(10)])
+
+  // The same batch for on-chain approvals, in a fresh browser: looked up by itself too, still without the Safe service.
+  const q = await chrome.page(), seen = await fakeSourcify(q, answer)
+  await q.go(`${app}#${await encodeBatch({ ...batch, signing: 'onchain' })}`)
+  await q.until(`document.querySelectorAll('.change .verified').length === 7 && document.querySelector('.change .undecoded') && !/Decoding/.test(document.querySelector('main section').innerText)`, 'the on-chain batch decoded')
+  expect((await summaries(q)).map(s => s.undecoded)).toEqual([false, true, false])
+  expect(await q.js(`return !!${q.button('Connect wallet')}`)).toBe(true)
+  expect(seen.map(askedFor).sort()).toEqual(all)
+  expect(sb.service.requests).toEqual([])
+}, 60_000)
+
+test.skipIf(!enabled)("before any wallet: calls decoded by their contracts' verified ABIs, looked up by themselves, anything else marked with its bytes", async () => {
   sb.service.requests.length = 0 // the ordinary link before this one does read the service
   const SAFE = sb.team, [VAULT, PROXY, IMPL, UNVERIFIED, OFFLINE] = ['1a', '2b', '3c', '4d', '5e'].map(b => getAddress(`0x${b.repeat(20)}`))
   const vaultAbi = parseAbi(['function configureReserve(address reserve, uint256 limit)', 'function setRoutes((address target, uint64 weight)[] routes, bytes32 tag)'])
@@ -381,47 +475,56 @@ test.skipIf(!enabled)("before any wallet: calls decoded by their contracts' veri
   })
   const link = `${app}#${await encodeBatch({ title: 'Reserves', created: Date.now(), txs, labels: {}, src: null, signing: 'link' })}`
   const main = async () => (await p.js(`return document.querySelector('main section').innerText`)).replace(/\s+/g, ' ') as string
+  // A link batch, opened without a wallet: nobody clicks anything, and its calls are looked up by themselves.
   await p.go(link)
-  await p.until(`document.querySelectorAll('.change').length === 4 && ${p.button('Load verified details')}`, 'the calls, one group per Safe')
-  // A link batch asks nobody until someone chooses to: every call to another contract is flagged, with its bytes.
+  const settled = `document.querySelectorAll('.change').length === 4 && document.querySelectorAll('.change .verified').length === 4 && document.querySelector('.change .undecoded')
+    && [...document.querySelectorAll('.change button')].some(b => b.textContent.trim() === 'Retry lookup') && !/Decoding/.test(document.querySelector('main section').innerText)`
+  await p.until(settled, 'the verified calls, one unknown and one lookup failed')
+  expect(await p.js(`return !!${p.button('Connect wallet')}`)).toBe(true)
   let text = await main()
-  expect(asked).toEqual([])
-  expect(text).toContain("Every Safe has a call that isn't decoded: before signing, check its selector, target and bytes.")
-  expect(text).toContain("6 calls to 4 contracts aren't decoded yet. Load verified details asks Sourcify for each contract's verified ABI")
-  expect(text).toContain(`Unknown call selector 0x12345678 on ${short(UNVERIFIED)} , 6 bytes`)
-
-  await p.click('Load verified details')
-  await p.until(`/rebalance/.test(document.querySelector('main section').innerText) && /couldn't be asked/.test(document.querySelector('main section').innerText)`, 'the verified calls')
-  text = await main()
   // One ABI request per contract however many calls it has: just the chain, the address and the fields, nothing else.
-  const what = asked.map(a => `${a.url.pathname.split('/').slice(4).join(' ')} ${a.url.searchParams.get('fields')}`)
-  expect(what.sort()).toEqual([`1 ${VAULT} abi,compilation.name`, `10 ${IMPL} abi,compilation.name`, `10 ${PROXY} abi,compilation.name`, `10 ${PROXY} proxyResolution`, `42161 ${UNVERIFIED} abi,compilation.name`, `8453 ${OFFLINE} abi,compilation.name`].sort())
-  for (const a of asked) {
-    expect([a.method, [...a.url.searchParams.keys()], a.url.hash]).toEqual(['GET', ['fields'], ''])
-    expect(Object.keys(a.headers).map(h => h.toLowerCase()).filter(h => ['referer', 'cookie', 'authorization'].includes(h))).toEqual([])
-    for (const secret of [SAFE.slice(2), configure(372819n).slice(10, 40), safeTxHash(txs[0]).slice(2)]) expect(a.url.href.toLowerCase()).not.toContain(secret.toLowerCase())
-  }
+  expect(asked.map(askedFor).sort()).toEqual([`1 ${VAULT} abi,compilation.name`, `10 ${IMPL} abi,compilation.name`, `10 ${PROXY} abi,compilation.name`, `10 ${PROXY} proxyResolution`, `42161 ${UNVERIFIED} abi,compilation.name`, `8453 ${OFFLINE} abi,compilation.name`].sort())
+  expectPrivate(asked, [SAFE.slice(2), configure(372819n).slice(10, 40), safeTxHash(txs[0]).slice(2), link.split('#')[1].slice(0, 40)])
   // The exact values by name: the same contract's two calls, an array of tuples, a proxy's call by its one implementation.
   expect(text).toContain('configureReserve(reserve')
   expect(text.replace(/,/g, '')).toContain('limit 372819')
   expect(text.replace(/,/g, '')).toContain('limit 372821')
   expect(text).toMatch(/setRoutes\(routes \[\(target 0x\w+…\w+ , weight 3\), \(target this Safe, weight 9223372036854775808\)\], tag 0x/)
   expect(text).toContain(`rebalance(amounts [1, ${big}], to this Safe) on ${short(PROXY)}`)
-  // A contract Sourcify doesn't have stays undecoded; one it couldn't be asked about says so, and can be asked again.
-  expect(text).toContain('2 Safes have a call that isn\'t decoded')
-  expect(text).toContain("Sourcify couldn't be asked about 1 contract")
-  offline = false
-  await p.click('Try again')
-  await p.until(`!/couldn't be asked/.test(document.querySelector('main section').innerText) && document.querySelectorAll('.verified').length === 5`, 'the call decoded on a second try')
-  expect(await main()).toContain("1 Safe has a call that isn't decoded")
+  // A contract Sourcify doesn't have stays unknown, marked on its own summary with its selector, target and bytes. One it
+  // couldn't be asked about offers one Retry lookup, on that summary; nothing is said review-wide.
+  const UNVERIFIED_AT = `Unknown call selector 0x12345678 on ${short(UNVERIFIED)} , 6 bytes`
+  let marks = await summaries(p)
+  expect(marks.map(s => [s.undecoded, s.retry, s.verified])).toEqual([[false, 0, 3], [false, 0, 1], [true, 0, 0], [false, 1, 0]])
+  expect(marks[2].text).toContain(UNVERIFIED_AT)
+  expect(marks[3].text).toContain(short(OFFLINE))
+  expect(marks[3].text).not.toContain('configureReserve(')
+  await expectNoReviewWideLookupUi(p)
+  expect(await p.js(`return !!${p.button('Try again')}`)).toBe(false)
 
   // A Safe's details: every value in full, where the ABI came from and how Sourcify matched it, and the source on request.
+  // A call not decoded keeps its bytes in full there, and why: here, the lookup that failed.
   const details = async (chain: string) => {
     await p.js(`document.querySelector('button[aria-label="Details for ${chain}"]').click()`)
     await p.until(`document.querySelector('tr.details .kv')`, 'the details')
     return (await p.js(`return [...document.querySelectorAll('tr.details')].map(d => d.innerText).join('\\n')`)).replace(/\s+/g, ' ') as string
   }
-  let kv = await details('OP Mainnet')
+  let kv = await details('Base')
+  expect(kv).toContain('Sourcify: Unreachable')
+  expect(kv).toContain(configure(5n))
+  await p.js(`document.querySelector('button[aria-label="Details for Base"]').click()`)
+
+  offline = false
+  await p.js(`[...document.querySelectorAll('.change button')].find(b => b.textContent.trim() === 'Retry lookup').click()`)
+  await p.until(`document.querySelectorAll('.change .verified').length === 5 && ![...document.querySelectorAll('button')].some(b => b.textContent.trim() === 'Retry lookup')`, 'the call decoded on a second try')
+  marks = await summaries(p)
+  expect(marks.map(s => [s.undecoded, s.retry, s.verified])).toEqual([[false, 0, 3], [false, 0, 1], [true, 0, 0], [false, 0, 1]])
+  expect(marks[3].text).toMatch(new RegExp(`configureReserve\\(reserve ${short(VAULT)} ?, limit 5\\) on ${short(OFFLINE)}`))
+  // Asked again once for the contract that failed, nothing else.
+  expect(asked.filter(a => askedFor(a) === `8453 ${OFFLINE} abi,compilation.name`)).toHaveLength(2)
+  expect(asked).toHaveLength(7)
+
+  kv = await details('OP Mainnet')
   expect(kv).toContain(`rebalance on ${PROXY} amounts uint256[] [1, ${big}] to address this Safe`)
   expect(kv).toContain(`Called proxy ReserveProxy ${short(PROXY)} (match, metadata differs). Decoded with the ABI Sourcify verified for its implementation ReserveV2 ${short(IMPL)} (exact match), as Sourcify resolved it at`)
   kv = await details('Arbitrum One')
@@ -439,44 +542,63 @@ test.skipIf(!enabled)("before any wallet: calls decoded by their contracts' veri
   await p.until(`document.querySelector('.source pre')`, 'the source again')
   expect(asked.filter(a => a.url.searchParams.get('fields') === 'sources')).toHaveLength(1)
 
-  // Opened again here: what this browser cached decodes with nothing asked. A proxy's implementation waits to be asked
-  // again (it can change), and so does a contract Sourcify didn't have (it may be verified since).
+  // Opened again here: every verified ABI comes from this browser's cache, not Sourcify. Only what may have changed is
+  // asked again, once: which implementation the proxy resolves to, and the contract Sourcify didn't have.
   await p.until(`new Promise(r => { const q = indexedDB.open('safesync-verified'); q.onsuccess = () => { const c = q.result.transaction('abi').objectStore('abi').count(); c.onsuccess = () => r(c.result >= 4) } })`, 'the cache written')
   const before = asked.length
   await p.go(link)
-  await p.until(`document.querySelectorAll('.verified').length === 4 && ${p.button('Load verified details')}`, 'the cached calls')
-  text = await main()
-  expect(asked.length).toBe(before)
-  expect(text).toContain("2 calls to 2 contracts aren't decoded yet")
-  expect(text).toContain(`Unknown call selector ${rebalance.slice(0, 10)} on ${short(PROXY)}`)
+  await p.until(`document.querySelectorAll('.change .verified').length === 5 && document.querySelector('.change .undecoded') && !/Decoding/.test(document.querySelector('main section').innerText)`, 'the cached calls')
+  const again = asked.slice(before).map(askedFor)
+  expect(again.filter(w => ![`10 ${PROXY} proxyResolution`, `42161 ${UNVERIFIED} abi,compilation.name`].includes(w))).toEqual([])
+  expect(new Set(again).size).toBe(again.length)
+  marks = await summaries(p)
+  expect(marks.map(s => [s.undecoded, s.retry, s.verified])).toEqual([[false, 0, 3], [false, 0, 1], [true, 0, 0], [false, 0, 1]])
+  expect(marks[2].text).toContain(UNVERIFIED_AT)
+  expect(asked.filter(a => a.url.searchParams.get('fields') === 'sources')).toHaveLength(1) // the source only ever on request
   expect(sb.service.requests).toEqual([])
 
   // A Safe service batch looks its calls up by itself, once per contract.
   const q = await chrome.page(), seen = await fakeSourcify(q, (chainId, address) => ({ body: record(chainId, address, { abi: vaultAbi, compilation: { name: 'ReserveVault' } }) }))
   const ordinary = (await noop(ONE, VAULT))
   await q.go(`${app}#${await encodeBatch({ title: 'Reserve', created: Date.now(), txs: [{ ...ordinary, data: configure(9n) }], labels: {}, src: null })}`)
-  await q.until(`document.querySelector('.verified')`, 'the call looked up')
-  expect(seen.map(a => `${a.url.pathname.split('/').slice(4).join(' ')} ${a.url.searchParams.get('fields')}`)).toEqual([`${ONE} ${VAULT} abi,compilation.name`])
+  await q.until(`document.querySelector('.change .verified')`, 'the call looked up')
+  expect(seen.map(askedFor)).toEqual([`${ONE} ${VAULT} abi,compilation.name`])
   await leave(q) // it reads the Safe service, as an ordinary batch does: the tests after this one count none
 }, 90_000)
 
-test.skipIf(!enabled)('composing: a link draft asks Sourcify nothing until someone loads verified details; a Safe service draft looks its contracts up by itself', async () => {
+test.skipIf(!enabled)("composing: Review decodes the draft's calls by itself however it's signed, each contract asked once, the Safe service only when chosen", async () => {
+  sb.service.requests.length = 0
   const MULTISEND = '0x40A2aCCbd92BCA938b02010E17A5b8929b49130D', abi = parseAbi(['function multiSend(bytes transactions) payable'])
+  const data = encodeFunctionData({ abi, functionName: 'multiSend', args: ['0x'] })
   const p = await chrome.page()
   const asked = await fakeSourcify(p, (chainId, address) => ({ body: { chainId: String(chainId), address, match: 'match', runtimeMatch: 'match', abi, compilation: { name: 'MultiSendCallOnly' } } }))
   await p.go(app)
   await p.click('Continue with 3 Safes')
   await p.click('Other transaction')
-  await p.type('textarea[aria-label="Transaction to copy"]', JSON.stringify({ transactions: [{ to: MULTISEND, value: '0', data: encodeFunctionData({ abi, functionName: 'multiSend', args: ['0x'] }) }] }))
+  await p.type('textarea[aria-label="Transaction to copy"]', JSON.stringify({ transactions: [{ to: MULTISEND, value: '0', data }] }))
   await p.until(`/from a Transaction Builder file/.test(document.body.innerText)`, 'the source read')
   await p.click('Review 3 Safes')
-  await p.until(`/3 ready to sign/.test(document.body.innerText) && ${p.button('Load verified details')}`, 'the review')
-  expect(await p.text()).toContain("3 calls to 3 contracts aren't decoded yet")
-  expect(asked).toEqual([])
-  await p.click('Safe service')
-  await p.until(`/3 ready to sign/.test(document.body.innerText) && document.querySelectorAll('.verified').length === 1`, 'the call decoded, the same on every Safe')
-  expect(asked.map(a => a.url.pathname.split('/').slice(4).join(' ')).sort()).toEqual(SIMPLE_CHAIN_IDS.map(id => `${id} ${MULTISEND}`).sort())
+  // The draft shares by link (the sandbox's draft): decoded with no click, no wallet, and the Safe service asked nothing.
+  const decoded = (mode: string) => p.until(`document.querySelector('.signing .seg.on')?.textContent.trim() === ${JSON.stringify(mode)} && /3 ready to/.test(document.body.innerText)
+    && document.querySelectorAll('.change').length === 1 && document.querySelectorAll('.change .verified').length === 1 && !/Decoding/.test(document.querySelector('main section').innerText)`, `the call decoded, the same on every Safe (${mode})`)
+  await decoded('Share by link')
+  const once = SIMPLE_CHAIN_IDS.map(id => `${id} ${MULTISEND} abi,compilation.name`).sort()
+  expect(asked.map(askedFor).sort()).toEqual(once)
+  expectPrivate(asked, [sb.team.slice(2), data.slice(10)])
+  expect(await p.js(`return !!${p.button('Connect wallet')}`)).toBe(true)
+  expect((await summaries(p)).map(s => [s.undecoded, s.retry, s.alarm])).toEqual([[false, 0, false]])
+  await expectNoReviewWideLookupUi(p)
   expect(await p.text()).toContain('multiSend(transactions 0x)')
+  expect(sb.service.requests).toEqual([])
+  // Approvals on-chain: built again, decoded again from what's known, with nothing more asked of Sourcify or the service.
+  await p.click('Approve on-chain')
+  await decoded('Approve on-chain')
+  expect(asked.map(askedFor).sort()).toEqual(once)
+  expect(sb.service.requests).toEqual([])
+  // The Safe service: that does read the service, and still asks Sourcify nothing more.
+  await p.click('Safe service')
+  await decoded('Safe service')
+  expect(asked.map(askedFor).sort()).toEqual(once)
   await leave(p)
 }, 60_000)
 

@@ -149,7 +149,7 @@ try {
   // 3. What each Safe needs to get there.
   await click('Review')
   await until(`/ready to sign/.test(document.querySelector('main').innerText) && !document.querySelector('main .spin')`, 'the review')
-  await until(`document.querySelector('.change .verified') && !document.querySelector('.undecoded, .verify, .busy')`, 'the local ABI responses')
+  await until(`document.querySelector('.change .verified') && !document.querySelector('.undecoded, .busy')`, 'the local ABI responses')
   await shot('3-review', 'main > .card', '.change')
 
   // 4. The signing link, three signatures in, as an owner who hasn't signed yet.

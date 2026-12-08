@@ -114,8 +114,6 @@ const S = {
   // The changes made on it, kept in its link until they're done; the proposer being typed; the run that makes them.
   pChanges: { add: [], remove: [] } as ProposerChanges, newProposer: { address: '', label: '' }, proposerRun: '', proposersDone: '',
   delegateSigs: {} as Record<string, { totp: number; sig: Hex }>, // keyed "account:delegate", lowercase: one signature per hour
-  // A link or on-chain batch's contracts someone chose to look up on Sourcify ("chainId:address"); none until they do.
-  lookups: new Set<string>(),
   viewing: null as Viewing | null, // the verified source shown under one call
 }
 /** A verified contract's source, shown under the call `where` it was asked for from; its request is made once. */
@@ -180,7 +178,7 @@ if ((window as any).__SANDBOX__?.fast) svc.config.gapMs = 0
 let run = 0
 function edited() {
   run++
-  S.prepared = []; S.link = ''; S.preparing = false; S.lookups = new Set(); S.viewing = null
+  S.prepared = []; S.link = ''; S.preparing = false; S.viewing = null
   store.set('safesync:draft', S.d); update()
 }
 
@@ -659,7 +657,7 @@ async function openBatch(fragment: string, from: 'link' | 'file' = 'link') {
     if (my !== opened) return
     activeFile = from !== 'file' && !location.hash && typeof history.state?.file === 'string' ? history.state.file : undefined
     S.batch = batch; S.encoded = encoded; S.id = batchId(batch); S.mode = 'batch'; S.loadError = ''; S.notice = ''
-    S.bar = 'ok'; S.urlReady = false; S.mergeNote = ''; S.mergeError = false; S.pasted = ''; S.manualCopy = ''; S.shareCopied = ''; S.lookups = new Set(); S.viewing = null; shown = my
+    S.bar = 'ok'; S.urlReady = false; S.mergeNote = ''; S.mergeError = false; S.pasted = ''; S.manualCopy = ''; S.shareCopied = ''; S.viewing = null; shown = my
     verified.beginReview()
     S.rows = batch.txs.map(tx => {
       const hash = safeTxHash(tx), r: Row = { tx, hash, mode, sigs: {}, svc: 'loading', proposed: false, readAt: 0, others: [] }
@@ -1498,20 +1496,9 @@ const SELECTOR_TIP = "Not decoded: no verified ABI explains these exact bytes. C
 
 // ---- verified contracts (Sourcify)
 
-/** The batch on screen, or the draft under review: how its approvals are collected. */
-const reviewMode = (): Signing => (S.mode === 'batch' && S.batch ? signingOf(S.batch) : S.d.signing)
-const lookKey = (chainId: number, a: string) => `${chainId}:${a.toLowerCase()}`
-/** Sourcify may be asked about this contract: for a Safe service batch always; otherwise once someone chose to load it. */
-const mayLookUp = (chainId: number, a: string) => reviewMode() === 'service' || S.lookups.has(lookKey(chainId, a))
-/** Decode each call with the verified ABI available for its target on this chain. */
+/** Decode with the verified ABI available for this chain and target. */
 const stepsOf = (tx: Omit<Tx, 'nonce'>) => describe(tx, (to, data) => verified.explain(tx.chainId, to, data))
-type Open = { chainId: number; to: Address; data: Hex; look: verified.Look }
-/** Load verified details (or Try again): these contracts may be looked up from now on, and are, freshly. */
-function loadVerified(list: Open[]) {
-  for (const o of list) S.lookups.add(lookKey(o.chainId, o.to))
-  for (const o of list) void verified.lookup(o.chainId, o.to, o.data, true, true)
-  update()
-}
+const decoding = (s: Step) => s.look?.state === 'idle' || s.look?.state === 'loading'
 const MAX_SHOWN = 300_000
 /** Shows (or hides) a verified contract's source under the call `where`: one request per contract, when asked. */
 function viewSource(c: verified.Contract, where: string) {
@@ -1583,13 +1570,13 @@ function argView(p: AbiParameter, v: unknown, c: ArgCtx): unknown {
 function steps(list: Step[], tx: Tx, labels: Record<string, string>) {
   const c: ArgCtx = { safe: tx.safe, labels, full: true }
   return html`<ol class="steps">${list.map((s, n) => html`<li>
-    ${s.raw ? html`<b class="bad" data-tip=${SELECTOR_TIP}>Not decoded</b> <span class="muted">selector</span> <span class="mono">${s.raw.slice(0, 10)}</span>` : html`<span class="fn">${s.fn}</span>`}
+    ${s.raw ? html`${decoding(s) ? busyLine('Decoding…') : html`<b class="bad" data-tip=${SELECTOR_TIP}>Not decoded</b>`} <span class="muted">selector</span> <span class="mono">${s.raw.slice(0, 10)}</span>` : html`<span class="fn">${s.fn}</span>`}
     <span class="muted">on</span> <b>${s.target === 'self' ? 'this Safe' : argView({ type: 'address' }, s.target, c)}</b>
     ${s.op === 1 ? html`<span class="bad"> DELEGATECALL</span>` : nothing}
     ${s.value ? html` <span class="muted">with</span> ${s.value.toString()} wei` : nothing}
     ${s.args.length ? html`<div class="args">${s.args.map(a => html`<div><span class="muted">${a.name}</span> <span class="muted small">${a.param.type}</span> ${argView(a.param, a.value, c)}</div>`)}</div>` : nothing}
     ${s.from ? originView(s.from, `${tx.chainId}:${tx.safe}:${tx.nonce}:${n}`) : nothing}
-    ${s.raw ? html`<div class="small">${s.look ? html`<div class=${s.look.state === 'error' ? 'warn' : 'muted'}>${s.look.why}</div>` : nothing}<span class="muted">${(s.raw.length - 2) / 2} bytes</span>${copyButton(s.raw, 'Copy bytes')}<div class="mono wrap">${s.raw}</div></div>`
+    ${s.raw ? html`<div class="small">${s.look && !decoding(s) ? html`<div class=${s.look.state === 'error' ? 'warn' : 'muted'}>${s.look.why}</div>` : nothing}<span class="muted">${(s.raw.length - 2) / 2} bytes</span>${copyButton(s.raw, 'Copy bytes')}<div class="mono wrap">${s.raw}</div></div>`
       : s.from ? html`<div class="small muted">selector <span class="mono">${s.data.slice(0, 10)}</span>, ${(s.data.length - 2) / 2} bytes${copyButton(s.data, 'Copy bytes')}</div>` : nothing}
   </li>`)}</ol>`
 }
@@ -1606,13 +1593,17 @@ function callSummary(s: Step, labels: Record<string, string>, safe: Address) {
   const from = s.from && [s.from.called.address, s.from.called.match, s.from.impl?.address, s.from.impl?.match]
   // Identical calldata can show an address as “this Safe” for just one signer. Compare the displayed arguments too.
   const args = JSON.stringify(s.args, (_, v) => typeof v === 'bigint' ? v.toString() : typeof v === 'string' && eq(v, safe) ? 'self' : v)
-  const key = JSON.stringify([s.target, s.op, String(s.value), s.data, s.fn, args, from])
+  const key = JSON.stringify([s.target, s.op, String(s.value), s.data, s.fn, args, from, s.look?.state, s.look?.why])
   const value = s.value ? html` with ${s.value.toString()} wei` : nothing
-  if (s.raw) return { key, verb: html`<b class="bad" data-tip=${s.look ? `${s.look.why}. ${SELECTOR_TIP}` : SELECTOR_TIP}>${s.op === 1 ? 'Unknown delegatecall' : 'Unknown call'}</b>`,
-    view: html`<span class="muted">selector</span> <span class="mono">${s.raw.slice(0, 10)}</span> on ${target}${value}, <span class="muted">${(s.raw.length - 2) / 2} bytes</span>${copyButton(s.raw, 'Copy bytes')}` }
+  if (s.raw) {
+    const verb = decoding(s) ? busyLine(s.op === 1 ? 'Decoding delegatecall…' : 'Decoding…')
+      : html`<b class=${s.look?.state === 'error' ? 'warn' : 'bad undecoded'} data-tip=${s.look?.why ?? SELECTOR_TIP}>${s.op === 1 ? 'Unknown delegatecall' : 'Unknown call'}</b>`
+    return { key, verb, step: s,
+      view: html`<span class="muted">selector</span> <span class="mono">${s.raw.slice(0, 10)}</span> on ${target}${value}, <span class="muted">${(s.raw.length - 2) / 2} bytes</span>${copyButton(s.raw, 'Copy bytes')}` }
+  }
   const c: ArgCtx = { safe, labels }
   return {
-    key,
+    key, step: s,
     verb: s.op === 1 ? html`<b class="bad">Delegatecall</b>` : 'Call',
     view: html`<span class="fn">${s.fn}</span>${s.args.length || s.from ? html`(${s.args.map((x, i) => html`${i ? ', ' : ''}<span class="muted">${x.name}</span> ${argView(x.param, x.value, c)}`)})` : nothing} on ${target}${value}${s.from ? html` ${verifiedMark(s.from)}` : nothing}`,
   }
@@ -1625,36 +1616,25 @@ const targetOf = (s: Step, tx: Tx): Address => s.target === 'self' ? tx.safe : s
 
 /** Review the ordered calls together when their decoded fields match. Each transaction also has its exact details. */
 function reviewView(txs: Tx[], labels: Record<string, string>) {
-  const described = txs.map(tx => ({ tx, list: stepsOf(tx) }))
-  // Each call not decoded yet is looked up where it may be: this browser's cache always, Sourcify for
-  // a Safe service batch, or once someone chose Load verified details. A render asks as often as it likes; nothing starts twice.
-  const open: Open[] = described.flatMap(({ tx, list }) => list.flatMap(s => (s.look && s.look.state !== 'final' ? [{ chainId: tx.chainId, to: targetOf(s, tx), data: s.data, look: s.look }] : [])))
-  for (const o of open) verified.want(o.chainId, o.to, o.data, mayLookUp(o.chainId, o.to))
   const groups = new Map<string, { txs: Tx[]; lines: ReturnType<typeof callSummary>[] }>()
-  for (const { tx, list } of described) {
+  for (const tx of txs) {
+    const list = stepsOf(tx)
+    for (const s of list) {
+      if (s.look?.state === 'idle') verified.want(tx.chainId, targetOf(s, tx), s.data, true)
+    }
     const lines = list.map(s => callSummary(s, labels, tx.safe)), key = JSON.stringify(lines.map(l => l.key))
     const group = groups.get(key)
     if (group) group.txs.push(tx)
     else groups.set(key, { txs: [tx], lines })
   }
-  const idle = open.filter(o => o.look.state === 'idle' && !mayLookUp(o.chainId, o.to)), failed = open.filter(o => o.look.state === 'error')
-  const looking = open.some(o => o.look.state === 'loading' || (o.look.state === 'idle' && mayLookUp(o.chainId, o.to)))
-  const count = (xs: Open[]) => new Set(xs.map(o => lookKey(o.chainId, o.to))).size
-  const lookups = html`
-    ${idle.length ? html`<div class="row verify"><span class="grow small">${plural(idle.length, 'call')} to ${plural(count(idle), 'contract')} ${idle.length === 1 ? "isn't" : "aren't"} decoded yet.
-      Load verified details asks Sourcify for ${count(idle) === 1 ? "the contract's" : 'each contract\'s'} verified ABI: Sourcify learns the chain and contract address, never the calldata, signatures or this link.</span>
-      <button @click=${() => loadVerified(idle)}>Load verified details</button></div>` : nothing}
-    ${looking ? html`<div>${busyLine('Looking up verified contracts on Sourcify…')}</div>` : nothing}
-    ${failed.length ? html`<div class="row verify"><span class="grow small warn">Sourcify couldn't be asked about ${plural(count(failed), 'contract')}: ${failed[0].look.why}.</span>
-      <button class="ghost" @click=${() => loadVerified(failed)}>Try again</button></div>` : nothing}`
-  // Calls not decoded are flagged above everything: only their selector, target and bytes say what they do.
-  const underway = (s: Step, tx: Tx) => s.look?.state === 'loading' || (s.look?.state === 'idle' && mayLookUp(tx.chainId, targetOf(s, tx)))
-  const undecoded = described.filter(({ tx, list }) => list.some(s => s.raw && !underway(s, tx))).length
-  const flag = undecoded ? html`<div class="small bad undecoded">${undecoded === txs.length ? (txs.length === 1 ? 'This Safe has' : 'Every Safe has') : `${plural(undecoded, 'Safe')} ${undecoded === 1 ? 'has' : 'have'}`} a call that isn't decoded: before signing, check its selector, target and bytes.</div>` : nothing
-  return [flag, lookups, ...[...groups.values()].map(g => html`<div class="change">
+  const retry = (s: Step, group: Tx[]) => {
+    for (const tx of group) void verified.lookup(tx.chainId, targetOf(s, tx), s.data, true, true)
+  }
+  return [...groups.values()].map(g => html`<div class="change">
     ${groups.size > 1 ? html`<div class="muted small">On ${plural(g.txs.length, 'Safe')}: ${g.txs.map(tx => chainChip(tx.chainId))}</div>` : nothing}
-    <div class="acts">${g.lines.map(l => html`<span class="verb">${l.verb}</span><span>${l.view}</span>`)}</div>
-  </div>`)]
+    <div class="acts">${g.lines.map(l => html`<span class="verb">${l.verb}</span><span>${l.view}
+      ${l.step.look?.state === 'error' ? html`<button class="ghost" @click=${() => retry(l.step, g.txs)}>Retry lookup</button>` : nothing}</span>`)}</div>
+  </div>`)
 }
 
 /** Use a shared function name or call count only when it describes every transaction in the batch. */

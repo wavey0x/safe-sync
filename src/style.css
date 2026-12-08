@@ -82,7 +82,6 @@ details summary { cursor: pointer; color: var(--muted); font-size: 12px; }
 .origin { margin-top: 4px; } .origin button { padding: 2px 8px; font-size: 12px; }
 .source { display: grid; gap: 6px; margin-top: 6px; } .source select { max-width: 60%; font-size: 12px; }
 .source pre { margin: 0; max-height: 420px; overflow: auto; padding: 10px; background: var(--bg); border: 1px solid var(--line); border-radius: 7px; white-space: pre; font-size: 12px; }
-.verify { align-items: center; }
 
 /* Compose: Safes, owners, mode */
 .found { display: grid; gap: 6px; }

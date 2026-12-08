@@ -127,16 +127,14 @@ The calldata must match the function's encoding exactly. The
 review shows the function, named arguments with exact values (arrays and tuples keep their shape), and
 whether Sourcify matched the deployed code exactly or all but its metadata. A proxy without the function
 is decoded by the one implementation Sourcify resolves it to, shown beside it and read again for each
-review. **View verified source** fetches a contract's source only when you ask. Anything not decoded is
+review. Anything not decoded is
 flagged with its selector, target and bytes. Titles and address labels come from the proposer: they're
 context, not proof.
 
-Your browser asks Sourcify directly, without cookies or a referrer, naming only the chain, the contract
-address and the fields wanted. It never sends calldata, arguments, hashes, signatures or the link. A Safe
-service batch looks up contract ABIs automatically. For a link or on-chain batch, **Load verified details**
-lets the signer choose when to share contract addresses with Sourcify. Safe state and simulations use the
-configured RPCs. The browser caches verified ABIs separately from signatures and can reuse a fresh ABI
-on the next review.
+Every review automatically looks up the verified ABI for each contract it needs. Your browser sends
+Sourcify the chain, contract address and requested fields. Calldata and signatures stay out of these
+requests. Safe Sync decodes the calls locally and reuses fresh cached ABIs. **View verified source**
+downloads source files on demand. Safe state and simulations use the configured RPCs.
 
 ## Good to know
 
