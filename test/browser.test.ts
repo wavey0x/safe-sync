@@ -170,6 +170,14 @@ test.skipIf(!enabled)('signatures by link: composed without the service, signed 
     return p
   }
   await merge(a1.signed, a0.signed)
+  // Or just opens them, one after the other: the browser keeps each transaction's signatures, so the second link shows
+  // both signers' with nothing pasted, and what has enough can be executed.
+  const opener = await chrome.page()
+  await opener.go(a0.signed)
+  await counts(opener, ['1/2', '1/2', '1/3'])
+  await opener.go(a1.signed)
+  await counts(opener, ['ready to execute', 'ready to execute', '2/3'])
+  expect(await opener.js("return document.querySelector('.signature-count strong').textContent")).toBe('6 signatures')
   const coordinator = await merge(a0.signed, a1.signed)
   await counts(coordinator, ['ready to execute', 'ready to execute', '2/3'])
   // Another batch's link is turned away.
@@ -266,9 +274,12 @@ test.skipIf(!enabled)('an ordinary link with the same transactions as a link bat
   const signedHere = await chrome.page()
   const asLink = `${app}#${await encodeBatch({ title: 'T', created: Date.now(), txs: [tx], labels: {}, src: null, signing: 'link' })}`
   await signedHere.go(asLink)
-  // A link batch is two steps for its signer, said before a wallet is connected, with the card inviting one.
+  // A link batch is three steps for its signer (connect, sign, share the link), said before a wallet is connected, each
+  // with its action beneath it: the card invites a wallet, and Sign waits for one.
   await signedHere.until(`document.querySelector('.card .wallet.in-card button')?.textContent.trim() === 'Connect wallet'`, 'the card inviting a wallet')
-  expect(await signedHere.js(`return [...document.querySelectorAll('.card .flow > .flow-step .step-n')].map(e => e.textContent + ' ' + e.classList[1])`)).toEqual(['1 now', '2 todo'])
+  expect(await signedHere.js(`return [...document.querySelectorAll('.card .flow > .flow-step .step-n')].map(e => e.textContent + ' ' + e.classList[1])`)).toEqual(['1 now', '2 todo', '3 todo'])
+  expect(await signedHere.js(`return [...document.querySelectorAll('.card .flow-step')].map(e => e.querySelector('.step-label').textContent + ': ' + [...e.querySelectorAll('.flow-act button')].map(b => (b.textContent.trim() || b.getAttribute('aria-label')) + (b.disabled ? ' (off)' : '')).join(', '))`))
+    .toEqual(['Connect: Connect wallet', 'Sign: Sign (off)', 'Share the link: Copy link'])
   expect(await signedHere.js(`return document.querySelector('button[aria-label="Copy link"]').classList.contains('primary') || !!document.querySelector('.signers')`)).toBe(false)
   await connect(signedHere, A0)
   await signedHere.click('Sign 1')
@@ -277,7 +288,7 @@ test.skipIf(!enabled)('an ordinary link with the same transactions as a link bat
   // the link is opened again. Copying the link is what settles it.
   const owed = `document.querySelector('.share-step.now') && document.querySelector('button[aria-label="Copy link"]').classList.contains('primary')`
   await signedHere.until(owed, 'the link still to share')
-  expect(await signedHere.js(`return [...document.querySelectorAll('.card .step-n')].map(e => e.textContent + ' ' + e.classList[1])`)).toEqual(['✓ done', '2 now'])
+  expect(await signedHere.js(`return [...document.querySelectorAll('.card .step-n')].map(e => e.textContent + ' ' + e.classList[1])`)).toEqual(['✓ done', '✓ done', '3 now'])
   // Who has signed so far is listed beside the count: here the connected account alone, marked as such.
   expect(await signedHere.js(`return [...document.querySelectorAll('.signers .signer')].map(e => e.className + ' ' + e.querySelector('.tap').dataset.tip)`)).toEqual([`signer me ${A0.address}`])
   await signedHere.go(asLink)

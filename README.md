@@ -97,17 +97,20 @@ click once.
 Choose the approval method on **Action**. **Safe service** is the default. The other two collect
 approvals independently of the Safe service.
 
-- **Share by link.** Two steps for each signer, side by side on the page: sign, then share the link with
-  **Copy link** (the link icon). The addresses that have signed so far are listed beside the count. The link holds the batch and every signature this browser has seen, and
-  signing sends nothing anywhere, so a signature exists only in that browser until its link is sent. The
-  second step stays marked until the link is copied, a visit later too, and leaving the page first asks.
-  Send it in a private chat if the batch is to stay private. **Add signatures** (the +) takes a link or raw
-  signature someone sent you: the app checks it, merges what's new and says what it did (**✓ 1 signature
-  added**, nothing new, or why not). A link or signature for another batch is refused, and a link holding
-  another transaction for a nonce this batch uses, a replacement, is named as that. You can do this without
-  a wallet, in any order. **Copy signature** copies only the signature data, for someone who already has
-  the batch. Each current owner counts once per transaction. A shared link can carry a signature while its
-  chain is offline.
+- **Share by link.** Three steps for each signer, across the page with each one's button beneath it: connect,
+  sign, then share the link with **Copy link** (the link icon). The link holds the batch and every signature
+  this browser has seen, and signing sends nothing anywhere, so a signature exists only in that browser until
+  its link is sent. The last step stays marked until the link is copied, a visit later too, and leaving the
+  page first asks. Send it in a private chat if the batch is to stay private.
+
+  The addresses that have signed so far are listed beside the count. **Add signatures** (the +) takes a link
+  or raw signature someone sent you: the app checks it, merges what's new and says what it did (**✓ 1
+  signature added**, nothing new, or why not). Opening a signed link does the same: the browser keeps every
+  signature it has seen for a transaction, so opening each signer's link in turn is enough to execute. A link
+  or signature for another batch is refused, and a link holding another transaction for a nonce this batch
+  uses, a replacement, is named as that. You can do this without a wallet, in any order. **Copy signature**
+  copies only the signature data, for someone who already has the batch. Each current owner counts once per
+  transaction. A shared link can carry a signature while its chain is offline.
 
   Links are packed tightly: about 30 characters for each call that names a new address, so a batch of a
   hundred such calls, fully signed, still fits one chat message. A batch too long for that gets a second

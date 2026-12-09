@@ -303,16 +303,20 @@ tr.details td { background: var(--bg); cursor: auto; }
 /* The card's tools are icons; each one's name is its tooltip */
 .tool { padding: 8px 10px; } .tool.ghost { padding: 6px; } .tool.on { color: var(--fg); background: var(--chip); }
 .tool.on .share-icon { transform: rotate(45deg); } .tool .share-icon { transition: transform .15s; }
-/* A link batch's two steps for a signer (sign, share the link), on one line with an arrow between them: each one's
-   number (a check once it's done), its name and its action. One under the other on a narrow screen. */
-.flow { display: flex; align-items: center; gap: 10px 12px; min-width: 0; }
-.flow-step { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; min-width: 0; }
+/* A link batch's three steps for a signer (connect, sign, share the link) across the card, joined by arrows: each one's
+   number (a check once it's done) and name, and its action beneath. On a narrow screen each is a row, its action at the end. */
+.flow { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; min-width: 0; }
+.flow-step { display: grid; gap: 8px; align-content: start; min-width: 0; }
+.flow-head { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 22px; }
+.flow-act { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; min-height: 36px; min-width: 0; }
+.flow-step.todo .step-label { color: var(--muted); font-weight: 500; }
 .flow-line { flex: 1 1 24px; min-width: 24px; height: 0; border: solid var(--line); border-width: 1.5px 0 0; position: relative; }
 .flow-line::after { content: ''; position: absolute; right: 0; top: -5px; width: 7px; height: 7px; border: solid; border-color: inherit; border-width: 1.5px 1.5px 0 0; transform: rotate(45deg); }
 .flow-line.done { border-color: var(--good); }
 @media (max-width: 640px) {
-  .flow { flex-direction: column; align-items: stretch; } .flow-line { display: none; }
-  .flow-step > button, .flow-step > .wallet, .flow-step > .signature-copy { margin-left: auto; }
+  .flow { grid-template-columns: minmax(0, 1fr); gap: 8px; } .flow-line { display: none; }
+  .flow-step { grid-template-columns: minmax(0, 1fr) auto; align-items: center; } .flow-act { justify-content: flex-end; }
+  .share-step .flow-act { flex-direction: column; align-items: flex-end; gap: 2px; } /* its reason under its buttons, not beside them */
   .signers { order: 1; flex-basis: 100%; } /* under the count and its +, not between them */
 }
 .step-n { flex: none; width: 22px; height: 22px; border-radius: 50%; display: inline-grid; place-items: center; font-size: 12px; font-weight: 600; line-height: 1;
@@ -321,8 +325,7 @@ tr.details td { background: var(--bg); cursor: auto; }
 .step-n.done { border-color: var(--good); background: var(--good); color: var(--accent-fg); }
 .step-label { font-weight: 600; }
 /* The step that's owed stands out as a band: a signature made here is nowhere else until its link is sent */
-.share-step.now { margin: -6px 0; padding: 6px 6px 6px 10px; border-radius: 10px; background: var(--active); }
-.share-step.todo .step-label { color: var(--muted); font-weight: 500; }
+.share-step.now { margin: -8px -10px; padding: 8px 10px; border-radius: 10px; background: var(--active); }
 /* Who has signed so far, beside the count: each address copied by clicking it, the connected account's in the accent */
 .signature-count { flex-wrap: wrap; }
 .signers { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0; }
