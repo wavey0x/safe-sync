@@ -97,8 +97,8 @@ click once.
 Choose the approval method on **Action**. **Safe service** is the default. The other two collect
 approvals independently of the Safe service.
 
-- **Share by link.** Two steps for each signer, numbered on the page: sign, then share the link with
-  **Copy link** (the link icon). The link holds the batch and every signature this browser has seen, and
+- **Share by link.** Two steps for each signer, side by side on the page: sign, then share the link with
+  **Copy link** (the link icon). The addresses that have signed so far are listed beside the count. The link holds the batch and every signature this browser has seen, and
   signing sends nothing anywhere, so a signature exists only in that browser until its link is sent. The
   second step stays marked until the link is copied, a visit later too, and leaving the page first asks.
   Send it in a private chat if the batch is to stay private. **Add signatures** (the +) takes a link or raw

@@ -2251,7 +2251,7 @@ function readyCell(r: Row, st: ReturnType<typeof status>) {
 
 const shareIconPaths = {
   link: 'M10 13a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-2 2 M14 11a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l2-2',
-  signature: 'm14 5 4 4 M4 19l1-5L16 3a2 2 0 0 1 3 0l2 2a2 2 0 0 1 0 3L10 19l-6 1z M13 21h8',
+  signature: 'm21 17-2.156-1.868A.5.5 0 0 0 18 15.5v.5a1 1 0 0 1-1 1h-2a1 1 0 0 1-1-1c0-2.545-3.991-3.97-8.5-4a1 1 0 0 0 0 5c4.153 0 4.745-11.295 5.708-13.5a2.5 2.5 0 1 1 3.31 3.284 M3 21h18',
   paste: 'M9 5H6a2 2 0 0 0-2 2v13h15V7a2 2 0 0 0-2-2h-2 M9 3h6v4H9z M8 12h7 M8 16h5',
   submit: 'M4 12h15 M13 6l6 6-6 6',
   info: 'M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18z M12 11v5 M12 8h.01',
@@ -2275,9 +2275,10 @@ const SHARE_TIP = 'Signing sends nothing: your signature is only in this link an
 
 /**
  * Everything needed to share a link batch fits in one toolbar and one paste field. For someone who signs here the
- * toolbar is their second step (share): a signer used to the Safe service expects signing to be the end.
+ * toolbar is their second step (share), on one line with the first (`sign`, and `under` it its progress): a signer
+ * used to the Safe service expects signing to be the end.
  */
-function signaturePanel(needsSignature: boolean, share?: StepAt) {
+function signaturePanel(needsSignature: boolean, share?: StepAt, sign?: unknown, under?: unknown) {
   const rows = S.rows, held = rows.reduce((n, r) => n + Object.keys(r.sigs).length, 0)
   const pending = rows.reduce((n, r) => n + (r.owners ? 0 : Object.keys(r.sigs).length), 0)
   const single = rows.length === 1 && rows[0].owners ? rows[0] : undefined
@@ -2290,7 +2291,14 @@ function signaturePanel(needsSignature: boolean, share?: StepAt) {
   // Each tool is its icon, and its name is its tooltip. Used, its icon is a check for a moment.
   const tool = (cls: string, label: string, hint: string, icon: keyof typeof shareIconPaths, did: typeof S.shareCopied, click: () => void) =>
     html`<button class=${cls} aria-label=${label} data-tip=${S.shareCopied === did && did ? (did === 'file' ? 'Saved' : 'Copied') : hint} ?disabled=${blocked} @click=${click}>${shareIcon(S.shareCopied === did && did ? 'check' : icon)}</button>`
+  // Who has signed so far: each owner once, with how many of the batch's transactions when it isn't all of them.
+  const labels = S.batch?.labels ?? {}, me = S.account?.toLowerCase()
+  const by = new Map<string, { owner: string; n: number }>()
+  for (const r of rows) for (const x of validSigs(r)) { const k = x.owner.toLowerCase(), had = by.get(k); if (had) had.n++; else by.set(k, { owner: x.owner, n: 1 }) }
+  const signers = [...by].sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, x]) =>
+    html`<span class=${k === me ? 'signer me' : 'signer'}>${tapAddr(x.owner, labels)}${x.n < rows.length ? html`<span class="muted small" data-tip=${`Signed ${x.n} of ${rows.length} transactions`}>${x.n}/${rows.length}</span>` : nothing}</span>`)
   const counted = html`<div class="signature-count"><strong aria-live="polite" data-tip="Signatures in this batch on this device">${count}</strong>
+    ${signers.length ? html`<span class="signers" role="group" aria-label="Signed by">${signers}</span>` : nothing}
     <button class=${adding ? 'ghost tool on' : 'ghost tool'} aria-expanded=${adding} aria-label="Add signatures" data-tip="Add signatures sent to you: paste a link or a signature" @click=${addSignatures}>${shareIcon('plus')}</button></div>`
   const tools = html`<div class="signature-copy">
     ${tool(next && !long ? 'tool primary' : 'tool', 'Copy link', S.bar === 'behind' ? "Copy link. The address bar can't hold this batch: copy it here." : share === 'now' ? 'Copy link: it carries your signature' : 'Copy link', 'link', 'link', () => void copyShare(false))}
@@ -2298,7 +2306,11 @@ function signaturePanel(needsSignature: boolean, share?: StepAt) {
     ${held ? tool('tool ghost', sigLabel, `${sigLabel} only`, 'signature', 'signature', () => void copyShare(true)) : nothing}
   </div>`
   return html`<div class="signature-panel">
-    ${share ? html`<div class=${share === 'now' ? 'signature-tools step-now' : 'signature-tools'}><div class=${`share-step ${share}`}>${stepMark(2, share)}<span class="step-label">Share the link</span>${share === 'now' ? html`<span class="muted small">it holds your signature</span>` : nothing}${info(SHARE_TIP)}</div>${tools}</div>${counted}`
+    ${share ? html`<div class="flow">
+      <div class="flow-step">${sign}</div>
+      <i class=${share === 'todo' ? 'flow-line' : 'flow-line done'} aria-hidden="true"></i>
+      <div class=${`flow-step share-step ${share}`}>${stepMark(2, share)}<span class="step-label">Share the link</span>${share === 'now' ? html`<span class="muted small">it holds your signature</span>` : nothing}${info(SHARE_TIP)}${tools}</div>
+    </div>${under}${counted}`
     : html`<div class="signature-tools">${counted}${tools}</div>`}
     <span class="sr-only" role="status">${S.shareCopied === 'link' ? 'Link copied' : S.shareCopied === 'signature' ? 'Signature data copied' : S.shareCopied === 'file' ? 'File saved' : ''}</span>
     ${adding ? html`<div class="signature-input">
@@ -2356,11 +2368,7 @@ function progressView() {
   // One thing to sign needs no bar beside its step's mark.
   const bar = stepped && yours.length < 2 ? nothing : html`<div class="bar"><i style=${`width:${yours.length ? Math.round((done / yours.length) * 100) : 0}%`}></i></div>`
   const cur = S.current
-  return html`
-  ${!S.account ? stepped ? html`<div class="row">${signStep}<span class="grow step-label">Sign</span>${walletButton('card')}</div>` : html`<div>${walletButton('card')}</div>`
-  : S.signing ? html`<div class="row">${signStep}<b class="grow">${working} ${Math.min(done + 1, yours.length)} of ${yours.length}</b><button @click=${() => stop()}>Pause</button></div>
-      ${bar}
-      ${cur ? html`<div class="current">
+  const signingNow = cur ? html`<div class="current">
         <div class="spaced"><b>${chainName(cur.tx.chainId)}</b>${addr(cur.tx.safe)}<span class="muted">nonce ${cur.tx.nonce}</span><span class="muted">${cur.phase ?? ''}</span></div>
         <div class="hashes"><span class="muted">safeTxHash</span><span class="mono">${cur.hash}</span></div>
         ${cur.mode === 'onchain' ? html`
@@ -2368,19 +2376,28 @@ function progressView() {
         <div class="hashes"><span class="muted">what it approves</span>${steps(cur.tx, S.batch?.labels ?? {})}</div>` : html`
         <div class="hashes"><span class="muted">domain hash</span><span class="mono">${domainHash(cur.tx)}</span></div>
         <div class="hashes"><span class="muted">message hash</span><span class="mono">${messageHash(cur.tx)}</span></div>`}
-      </div>` : nothing}`
-  : remaining ? html`<div class="row">
-      ${signStep}<span class=${stepped ? 'grow step-label' : 'grow'}>${stepped && yours.length === 1 ? 'Sign' : progress.replace(/^./, c => c.toUpperCase())}</span>
-      <button class="primary" @click=${onchain ? approveAll : signAll} ?disabled=${busy}>${S.waiting ? 'Waiting for wallet…' : action}</button>
-    </div>${bar}`
-  : yours.length ? html`<div class="row">
+      </div>` : nothing
+  // The card's first row, without its wrapper: a link batch puts it on one line with its second step.
+  const lead = !S.account ? (stepped ? html`${signStep}<span class="step-label">Sign</span>${walletButton('card')}` : undefined)
+  : S.signing ? html`${signStep}<b class="grow">${working} ${Math.min(done + 1, yours.length)} of ${yours.length}</b><button @click=${() => stop()}>Pause</button>`
+  : remaining ? html`
+      ${signStep}<span class=${stepped ? 'step-label' : 'grow'}>${stepped && yours.length === 1 ? 'Sign' : progress.replace(/^./, c => c.toUpperCase())}</span>
+      <button class="primary" @click=${onchain ? approveAll : signAll} ?disabled=${busy}>${S.waiting ? 'Waiting for wallet…' : action}</button>`
+  : yours.length ? html`
       ${signStep}<span class="done-msg grow">${stepped ? '' : '✓ '}${finished}${(uploading && !notUploaded) || confirming ? html` <span class="muted small">${confirming ? 'confirming…' : 'uploading…'}</span>` : nothing}</span>
       ${notUploaded ? html`<button @click=${refresh}>Retry upload (${notUploaded})</button>` : nothing}
-      ${manual.length ? html`<button @click=${() => copy(exportSigs())}>Copy signatures for ${manual.map(r => chainChip(r.tx.chainId))}</button>` : nothing}
-    </div>${bar}`
-  : undecided ? stepped ? html`<div class="row">${signStep}<span class="grow step-label">Sign</span></div>` : nothing
-  : html`<div class="muted">${involved ? `Nothing left for you to ${sign}` : 'Not an owner of these Safes'}</div>`}
-  ${mode === 'link' ? signaturePanel(remaining > 0, shareStep) : nothing}
+      ${manual.length ? html`<button @click=${() => copy(exportSigs())}>Copy signatures for ${manual.map(r => chainChip(r.tx.chainId))}</button>` : nothing}`
+  : undecided && stepped ? html`${signStep}<span class="step-label">Sign</span>`
+  : undefined
+  const under = !S.account ? nothing : S.signing ? html`${bar}${signingNow}` : remaining || yours.length ? bar : nothing
+  return html`
+  ${stepped ? signaturePanel(remaining > 0, shareStep, lead, under) : html`
+    ${lead ? html`<div class="row">${lead}</div>`
+    : !S.account ? html`<div>${walletButton('card')}</div>`
+    : undecided ? nothing
+    : html`<div class="muted">${involved ? `Nothing left for you to ${sign}` : 'Not an owner of these Safes'}</div>`}
+    ${under}
+    ${mode === 'link' ? signaturePanel(remaining > 0) : nothing}`}
   ${mode !== 'link' || waitText || executed || queueable.length || S.executing ? html`<div class="row small">
     <div class="grow stack">
       ${waitText ? busyLine(waitText) : nothing}
