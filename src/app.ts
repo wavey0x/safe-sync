@@ -696,14 +696,21 @@ function saveSigs(r: Row) {
   }
   r.unsaved = !ok
 }
-/** Every signature this browser keeps for these rows, from any tab or an earlier visit: unchecked, as found. */
+/** Stored signatures these rows haven't already recovered, from any tab or an earlier visit. */
 function keptSigs(rows: Row[]): [number, Hex][] {
   let keys: string[] = []
   try { keys = Object.keys(localStorage) } catch {}
-  return rows.flatMap((r, i) => [
-    ...keys.filter(k => k.startsWith(proofKey(r.hash, ''))).map(k => store.get<unknown>(k, '')),
-    ...Object.values(store.get<Record<string, { sig?: unknown }>>(oldProofKey(r.hash), {})).map(x => x?.sig),
-  ].filter((x): x is Hex => typeof x === 'string' && /^0x[0-9a-fA-F]{130}$/.test(x)).map((x): [number, Hex] => [i, x]))
+  return rows.flatMap((r, i) => {
+    const known = new Set<string>(Object.values(r.sigs).map(x => x.sig))
+    const stored = [
+      ...keys.filter(k => k.startsWith(proofKey(r.hash, ''))).map(k => store.get<unknown>(k, '')),
+      ...Object.values(store.get<Record<string, { sig?: unknown }>>(oldProofKey(r.hash), {})).map(x => x?.sig),
+    ]
+    return stored
+      .filter((x): x is Hex => typeof x === 'string' && /^0x[0-9a-fA-F]{130}$/.test(x))
+      .filter(sig => !known.has(sig.toLowerCase()))
+      .map((sig): [number, Hex] => [i, sig])
+  })
 }
 // On-chain approvals sent from this browser and not confirmed yet, per safeTxHash: owner (lowercase) → transaction. Each
 // change reads the store first, so two pages of one batch (or a batch opened again) don't undo each other's.
@@ -1029,20 +1036,18 @@ const addSigned = (items: SignedItem[], say = true, current = () => true) => mer
   if (say && !added && !notes.length) notes.push(m.duplicate ? 'Already included' : 'No new signatures')
   return added || notes.length ? { added, note: notes.join(' · ') } : undefined
 }, current)
-/** The count and address bar reflect additions from cache or other tabs without announcing routine restores. */
-const addKept = () => mergeInto(async (_, rows) => ({ lists: [keptSigs(rows)], problems: [] }), () => undefined)
-
-// Another tab of this browser added signatures to this batch, or this one comes back to the front: take what's kept.
-let settling: ReturnType<typeof setTimeout> | undefined
-function fromOtherTabs() {
-  if (S.mode !== 'batch' || !S.batch || signingOf(S.batch) !== 'link' || !S.urlReady) return
-  clearTimeout(settling)
-  settling = setTimeout(() => addKept(), 50)
+/** Start the merge as soon as a stored proof is seen, so Copy link waits for it too. */
+function addKept() {
+  if (S.mode !== 'batch' || S.batch?.signing !== 'link') return
+  const sigs = keptSigs(S.rows)
+  if (sigs.length) return mergeInto(async () => ({ lists: [sigs], problems: [] }), () => undefined)
 }
-window.addEventListener('storage', e => { if (e.key && S.rows.some(r => e.key!.startsWith(proofKey(r.hash, '')))) fromOtherTabs() })
+window.addEventListener('storage', ({ key }) => {
+  if (key && S.rows.some(r => key.startsWith(proofKey(r.hash, '')) || key === oldProofKey(r.hash))) addKept()
+})
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible') return
-  fromOtherTabs()
+  addKept()
   // No service tells a link batch what changed while its tab was away (an execution, a new owner): coming back reads its
   // Safes again. Each Safe's row reads it again on demand, and signing or executing always reads first.
   const away = S.mode === 'batch' && !!S.batch && signingOf(S.batch) === 'link' && !S.settingsOpen && !(S.signing || S.executing || S.waiting)

@@ -857,6 +857,30 @@ test.skipIf(!enabled)('equal participants: each address bar holds every signatur
   expect(sb.service.requests).toEqual([])
 }, 180_000)
 
+test.skipIf(!enabled)('opening overlapping links updates the address bar and Copy link in both tabs', async () => {
+  const tx = await noop(THREE), hash = safeTxHash(tx)
+  const batch: Batch = { title: 'Overlapping links', created: Date.now(), txs: [tx], labels: {}, src: null, signing: 'link' }
+  const base = `${app}#${await encodeBatch(batch)}.`
+  const proofs = await Promise.all([A0, A1, A4].map(async a => ({ i: 0, owner: a.address, sig: await a.sign({ hash }) })))
+  const first = base + encodeSigs(batch, proofs.slice(0, 2)), second = base + encodeSigs(batch, proofs.slice(1))
+  const all = base + encodeSigs(batch, proofs)
+  const p = await chrome.page(), peer = await chrome.page(p.context)
+  await p.go(first)
+  expect(await copyLinkOf(p)).toBe(first)
+  // Try Copy at the first notification of the other tab's new proof. A stale link must never reach the clipboard.
+  await p.js(`window.addEventListener('storage', e => {
+    if (e.key !== ${JSON.stringify(`safesync:link-proof:${hash}:${A4.address.toLowerCase()}`)}) return
+    document.querySelector('button[aria-label="Copy link"]').click()
+    window.copyAtNotification = window.__copied ?? null
+  })`)
+  await peer.go(second)
+  await p.until("'copyAtNotification' in window", 'the peer signature notification')
+  expect([null, all]).toContain(await p.js('return window.copyAtNotification'))
+  for (const tab of [peer, p]) expect(await copyLinkOf(tab)).toBe(all)
+  await p.go(second)
+  expect(await copyLinkOf(p)).toBe(all)
+}, 30_000)
+
 test.skipIf(!enabled)('paste waits for owner reads without blocking a peer link or replacing newer input', async () => {
   const tx = await noop(TWO, A0.address), hash = safeTxHash(tx)
   const batch: Batch = { title: 'Paste', created: Date.now(), txs: [tx], labels: {}, src: null, signing: 'link' }
