@@ -103,8 +103,8 @@ approvals independently of the Safe service.
   its link is sent. The last step stays marked until the link is copied, a visit later too, and leaving the
   page first asks. Send it in a private chat if the batch is to stay private.
 
-  The addresses that have signed so far are listed beside the count. **Add signatures** (the +) takes a link
-  or raw signature someone sent you: the app checks it, merges what's new and says what it did (**✓ 1
+  The addresses that have signed so far head the list of Safes, each Safe's row has its own count, and
+  **Add signatures** (the + beside the addresses) takes a link or raw signature someone sent you: the app checks it, merges what's new and says what it did (**✓ 1
   signature added**, nothing new, or why not). Opening a signed link does the same: the browser keeps every
   signature it has seen for a transaction, so opening each signer's link in turn is enough to execute. A link
   or signature for another batch is refused, and a link holding another transaction for a nonce this batch

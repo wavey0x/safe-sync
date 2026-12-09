@@ -1710,9 +1710,9 @@ function originView(o: verified.Origin, where: string) {
     ${open ? sourceView(S.viewing!) : nothing}
   </div>`
 }
-/** In the summary: decoded by a verified ABI, as a check; its tooltip and the details say which. */
+/** In the summary: decoded by a verified ABI, as a check; its tooltip says whose, the details how Sourcify matched it. */
 function verifiedMark(o: verified.Origin) {
-  const tip = `Decoded with the verified ABI of ${(o.impl ?? o.called).name || 'this contract'}${o.impl ? `, the implementation Sourcify resolves this proxy to` : ''} (${matchText((o.impl ?? o.called).match)})`
+  const tip = `Decoded with the verified ABI of ${(o.impl ?? o.called).name || 'this contract'}${o.impl ? `, the implementation Sourcify resolves this proxy to` : ''}`
   return html`<span class="verified" role="img" aria-label="Verified" data-tip=${tip}>✓</span>`
 }
 
@@ -2279,20 +2279,17 @@ const stepMark = (n: number, state: StepAt) => html`<span class=${`step-n ${stat
 const SHARE_TIP = 'Signing sends nothing: your signature is only in this link and this browser. Send the link to the other signers, privately if the batch is private.'
 
 /**
- * Everything needed to share a link batch fits in one toolbar and one paste field. For someone who signs here the
- * toolbar is the last of three steps across the card (connect, sign, share the link), each with its action beneath it
- * (`flow`: where each step is, the sign step's action, and what goes under the steps): a signer used to the Safe
- * service expects signing to be the end.
+ * Everything needed to pass a link batch on fits in one toolbar. For someone who signs here the toolbar is the last of
+ * three steps across the card (connect, sign, share the link), each with its action beneath it (`flow`: where each step
+ * is, the sign step's action, and what goes under the steps): a signer used to the Safe service expects signing to be
+ * the end. Who has signed, and adding signatures sent here, head the Safes below (`signersHead`).
  */
 type Flow = { connect: StepAt; sign: StepAt; share: StepAt; signing: unknown; under: unknown }
 function signaturePanel(needsSignature: boolean, flow?: Flow) {
   const share = flow?.share
   const rows = S.rows, held = rows.reduce((n, r) => n + Object.keys(r.sigs).length, 0)
-  const pending = rows.reduce((n, r) => n + (r.owners ? 0 : Object.keys(r.sigs).length), 0)
-  const single = rows.length === 1 && rows[0].owners ? rows[0] : undefined
-  const count = single ? `${validSigs(single).length} of ${single.threshold} signatures` : plural(held, 'signature')
   const blocked = !S.urlReady || !!S.merging, long = S.urlReady && signedUrl().length > MAX_MESSAGE
-  const sigLabel = held === 1 ? 'Copy signature' : 'Copy signatures', adding = S.adding || !!S.pasted.trim()
+  const sigLabel = held === 1 ? 'Copy signature' : 'Copy signatures'
   // What the link carries is what sets it apart from the button beside it, which copies the signatures alone.
   const linkTip = held ? `Copy link with ${held === 1 ? 'signature' : 'signatures'}` : 'Copy link'
   // Passing the link on is the next step once a connected signer has nothing left to sign. Until then it's one tool among
@@ -2302,15 +2299,6 @@ function signaturePanel(needsSignature: boolean, flow?: Flow) {
   // Each tool is its icon, and its name is its tooltip. Used, its icon is a check for a moment.
   const tool = (cls: string, label: string, hint: string, icon: keyof typeof shareIconPaths, did: typeof S.shareCopied, click: () => void) =>
     html`<button class=${cls} aria-label=${label} data-tip=${S.shareCopied === did && did ? (did === 'file' ? 'Saved' : 'Copied') : hint} ?disabled=${blocked} @click=${click}>${shareIcon(S.shareCopied === did && did ? 'check' : icon)}</button>`
-  // Who has signed so far: each owner once, with how many of the batch's transactions when it isn't all of them.
-  const labels = S.batch?.labels ?? {}, me = S.account?.toLowerCase()
-  const by = new Map<string, { owner: string; n: number }>()
-  for (const r of rows) for (const x of validSigs(r)) { const k = x.owner.toLowerCase(), had = by.get(k); if (had) had.n++; else by.set(k, { owner: x.owner, n: 1 }) }
-  const signers = [...by].sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, x]) =>
-    html`<span class=${k === me ? 'signer me' : 'signer'}>${tapAddr(x.owner, labels)}${x.n < rows.length ? html`<span class="muted small" data-tip=${`Signed ${x.n} of ${rows.length} transactions`}>${x.n}/${rows.length}</span>` : nothing}</span>`)
-  const counted = html`<div class="signature-count"><strong aria-live="polite" data-tip="Signatures in this batch on this device">${count}</strong>
-    ${signers.length ? html`<span class="signers" role="group" aria-label="Signed by">${signers}</span>` : nothing}
-    <button class=${adding ? 'ghost tool on' : 'ghost tool'} aria-expanded=${adding} aria-label="Add signatures" data-tip="Add signatures sent to you: paste a link or a signature. Opening a signed link in this browser adds them too." @click=${addSignatures}>${shareIcon('plus')}</button></div>`
   const tools = html`<div class="signature-copy">
     ${tool(next && !long ? 'tool glint' : 'tool', 'Copy link', S.bar === 'behind' ? `${linkTip}. The address bar can't hold this batch: copy it here.` : linkTip, 'link', 'link', () => void copyShare(false))}
     ${long ? tool(next ? 'tool glint' : 'tool', 'Save as file', LONG_TIP, 'download', 'file', saveSigned) : nothing}
@@ -2330,9 +2318,31 @@ function signaturePanel(needsSignature: boolean, flow?: Flow) {
         <div class="flow-head">${stepMark(3, flow.share)}<span class="step-label">Share the link</span>${info(SHARE_TIP)}</div>
         <div class="flow-act">${tools}${flow.share === 'now' ? html`<span class="muted small">it holds your signature</span>` : nothing}</div>
       </div>
-    </div>${flow.under}${counted}`
-    : html`<div class="signature-tools">${counted}${tools}</div>`}
+    </div>${flow.under}`
+    : tools}
     <span class="sr-only" role="status">${S.shareCopied === 'link' ? 'Link copied' : S.shareCopied === 'signature' ? 'Signature data copied' : S.shareCopied === 'file' ? 'File saved' : ''}</span>
+    ${rows.some(r => r.unsaved && Object.keys(r.sigs).length) ? html`<span class="small warn">Storage unavailable. Copy the link before closing.</span>` : nothing}
+  </div>`
+}
+
+/**
+ * Who has signed a link batch so far, heading its Safes: each owner once, with how many of the batch's transactions
+ * when it isn't all of them, and the + that takes signatures sent here. How many each Safe has is on its own row, and
+ * nowhere else.
+ */
+function signersHead() {
+  const rows = S.rows, labels = S.batch?.labels ?? {}, me = S.account?.toLowerCase(), adding = S.adding || !!S.pasted.trim()
+  const pending = rows.reduce((n, r) => n + (r.owners ? 0 : Object.keys(r.sigs).length), 0)
+  const by = new Map<string, { owner: string; n: number }>()
+  for (const r of rows) for (const x of validSigs(r)) { const k = x.owner.toLowerCase(), had = by.get(k); if (had) had.n++; else by.set(k, { owner: x.owner, n: 1 }) }
+  const signers = [...by].sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, x]) =>
+    html`<span class=${k === me ? 'signer me' : 'signer'}>${tapAddr(x.owner, labels)}${x.n < rows.length ? html`<span class="muted small" data-tip=${`Signed ${x.n} of ${rows.length} transactions`}>${x.n}/${rows.length}</span>` : nothing}</span>`)
+  return html`<div class="signed-by">
+    <div class="signed-head"><strong data-tip="Signatures this browser has for this batch">Signed by</strong>
+      ${signers.length ? html`<span class="signers" role="group" aria-label="Signed by" aria-live="polite">${signers}</span>` : pending ? nothing : html`<span class="muted">nobody yet</span>`}
+      ${pending ? html`<span class="small warn">Owner check pending · ${plural(pending, 'signature')}</span>` : nothing}
+      <button class=${adding ? 'ghost tool on' : 'ghost tool'} aria-expanded=${adding} aria-label="Add signatures" data-tip="Add signatures sent to you: paste a link or a signature. Opening a signed link in this browser adds them too." @click=${addSignatures}>${shareIcon('plus')}</button>
+    </div>
     ${adding ? html`<div class="signature-input">
       ${shareIcon('paste')}
       <textarea rows="1" aria-label="Paste a link or signature" placeholder="Paste a link or signature" autocapitalize="off" autocomplete="off" spellcheck="false" .value=${live(S.pasted)}
@@ -2342,8 +2352,6 @@ function signaturePanel(needsSignature: boolean, flow?: Flow) {
       ${S.pasted.trim() ? html`<button class="ghost submit-sigs" aria-label="Add" data-tip="Add" @click=${pasteSigned}>${shareIcon('submit')}</button>` : nothing}
     </div>` : nothing}
     <div class="sync-status small" role="status">${S.merging ? busyLine('Syncing…') : html`${S.mergeAdded ? html`<span class="merge-note good">✓ ${plural(S.mergeAdded, 'signature')} added</span>` : nothing}${S.mergeNote ? html`<span class=${S.mergeError ? 'merge-note bad' : 'merge-note'}>${S.mergeNote}</span>` : nothing}`}</div>
-    ${pending ? html`<span class="small warn">Owner check pending · ${plural(pending, 'signature')}</span>` : nothing}
-    ${rows.some(r => r.unsaved && Object.keys(r.sigs).length) ? html`<span class="small warn">Storage unavailable. Copy the link before closing.</span>` : nothing}
   </div>`
 }
 
@@ -2457,6 +2465,7 @@ function batchView() {
   <section class="card sticky">${progressView()}</section>
 
   <section class="card">
+    ${mode === 'link' ? signersHead() : nothing}
     <div class="scroll"><table class="list"><tbody>${S.rows.map(r => {
       const st = status(r)
       const link = safeLink(r.tx, r.proposed ? r.hash : undefined, app)
@@ -2498,7 +2507,7 @@ function batchView() {
           <span>safeTxHash</span>${copyable(r.hash, 'Copy safeTxHash')}
           <span>domain hash</span>${copyable(domainHash(r.tx), 'Copy domain hash')}
           <span>message hash</span>${copyable(messageHash(r.tx), 'Copy message hash')}
-          <span>${mode === 'onchain' ? 'approved by' : 'signed by'}</span><span>${validSigs(r).map(x => html`<div>${addr(x.owner)}${r.svc === 'ok' && !x.posted ? html` <span class="warn">not uploaded</span>` : nothing}</div>`)}</span>
+          ${mode === 'link' && S.rows.length === 1 ? nothing /* the card's head lists them */ : html`<span>${mode === 'onchain' ? 'approved by' : 'signed by'}</span><span>${validSigs(r).map(x => html`<div>${addr(x.owner)}${r.svc === 'ok' && !x.posted ? html` <span class="warn">not uploaded</span>` : nothing}</div>`)}</span>`}
           ${r.svc === 'none' && needsWork(r) ? html`<span>add signatures</span><span class="row">
             <textarea class="grow mono small" rows="1" aria-label="Paste signatures" placeholder="Signatures copied from another signer" .value=${live(S.pasted)} @input=${(e: any) => { S.pasted = e.target.value; update() }}></textarea>
             <button @click=${importSigs} ?disabled=${!S.pasted.trim()}>Add</button>

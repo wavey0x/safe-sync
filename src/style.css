@@ -298,8 +298,7 @@ tr.details td { background: var(--bg); cursor: auto; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .share-icon { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .signature-panel { display: grid; gap: 10px; min-width: 0; }
-.signature-tools, .signature-count, .signature-copy { display: flex; align-items: center; gap: 8px; }
-.signature-tools { justify-content: space-between; flex-wrap: wrap; }
+.signed-head, .signature-copy { display: flex; align-items: center; gap: 8px; }
 .signature-copy { gap: 4px; flex-wrap: wrap; }
 /* The card's tools are icons; each one's name is its tooltip */
 .tool { padding: 8px 10px; } .tool.ghost { padding: 6px; } .tool.on { color: var(--fg); background: var(--chip); }
@@ -318,7 +317,7 @@ tr.details td { background: var(--bg); cursor: auto; }
   .flow { grid-template-columns: minmax(0, 1fr); gap: 8px; } .flow-line { display: none; }
   .flow-step { grid-template-columns: minmax(0, 1fr) auto; align-items: center; } .flow-act { justify-content: flex-end; }
   .share-step .flow-act { flex-direction: column; align-items: flex-end; gap: 2px; } /* its reason under its buttons, not beside them */
-  .signers { order: 1; flex-basis: 100%; } /* under the count and its +, not between them */
+  .signers { order: 1; flex-basis: 100%; } /* under "Signed by" and its +, not between them */
 }
 .step-n { flex: none; width: 22px; height: 22px; border-radius: 50%; display: inline-grid; place-items: center; font-size: 12px; font-weight: 600; line-height: 1;
   border: 1.5px solid var(--line); color: var(--muted); }
@@ -327,10 +326,10 @@ tr.details td { background: var(--bg); cursor: auto; }
 .step-label { font-weight: 600; }
 /* The step that's owed stands out as a band: a signature made here is nowhere else until its link is sent */
 .share-step.now { margin: -8px -10px; padding: 8px 10px; border-radius: 10px; background: var(--active); }
-/* Who has signed so far, beside the count: each address copied by clicking it, the connected account's in the accent */
-.signature-count { flex-wrap: wrap; }
-/* The batch's signatures are apart from the signer's steps above them */
-.flow ~ .signature-count { margin-top: 6px; padding-top: 16px; border-top: 1px solid var(--line); }
+/* Who has signed a link batch so far, heading its Safes: each address copied by clicking it, the connected account's
+   in the accent. Signatures sent here are pasted beneath it. */
+.signed-by { display: grid; gap: 10px; min-width: 0; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.signed-head { flex-wrap: wrap; min-height: 30px; }
 .signers { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0; }
 .signer { display: inline-flex; align-items: baseline; gap: 4px; }
 .signer .tap { font-size: 12px; background: var(--chip); border-radius: 5px; padding: 0 6px; }
@@ -343,8 +342,8 @@ tr.details td { background: var(--bg); cursor: auto; }
 .sync-status { color: var(--muted); display: flex; flex-wrap: wrap; gap: 2px 10px; }
 .merge-note.good { font-weight: 600; }
 .sync-status:empty { display: none; }
-@media (max-width: 480px) { .signature-tools { gap: 5px; } .signature-copy button { padding: 7px 8px; } }
+@media (max-width: 480px) { .signature-copy button { padding: 7px 8px; } }
 @media (pointer: coarse) {
-  .signature-tools .tool, .signature-input .submit-sigs { min-width: 40px; min-height: 40px; justify-content: center; }
+  .signature-copy .tool, .signed-head .tool, .signature-input .submit-sigs { min-width: 40px; min-height: 40px; justify-content: center; }
   .signature-input textarea { font-size: 16px; height: 42px; }
 }
