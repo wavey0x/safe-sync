@@ -2288,8 +2288,11 @@ function signaturePanel(needsSignature: boolean, flow?: Flow) {
   const count = single ? `${validSigs(single).length} of ${single.threshold} signatures` : plural(held, 'signature')
   const blocked = !S.urlReady || !!S.merging, long = S.urlReady && signedUrl().length > MAX_MESSAGE
   const sigLabel = held === 1 ? 'Copy signature' : 'Copy signatures', adding = S.adding || !!S.pasted.trim()
+  // What the link carries is what sets it apart from the button beside it, which copies the signatures alone.
+  const linkTip = held ? `Copy link with ${held === 1 ? 'signature' : 'signatures'}` : 'Copy link'
   // Passing the link on is the next step once a connected signer has nothing left to sign. Until then it's one tool among
-  // the others: connecting, or signing, stands out instead.
+  // the others: connecting, or signing, stands out instead. What stands out on a signing page is always the same: the
+  // one action needed now has a light running around its border, as Connect wallet does. Nothing there is filled.
   const next = share ? share === 'now' : !!S.account && !needsSignature && held > 0
   // Each tool is its icon, and its name is its tooltip. Used, its icon is a check for a moment.
   const tool = (cls: string, label: string, hint: string, icon: keyof typeof shareIconPaths, did: typeof S.shareCopied, click: () => void) =>
@@ -2304,8 +2307,8 @@ function signaturePanel(needsSignature: boolean, flow?: Flow) {
     ${signers.length ? html`<span class="signers" role="group" aria-label="Signed by">${signers}</span>` : nothing}
     <button class=${adding ? 'ghost tool on' : 'ghost tool'} aria-expanded=${adding} aria-label="Add signatures" data-tip="Add signatures sent to you: paste a link or a signature. Opening a signed link in this browser adds them too." @click=${addSignatures}>${shareIcon('plus')}</button></div>`
   const tools = html`<div class="signature-copy">
-    ${tool(next && !long ? 'tool primary' : 'tool', 'Copy link', S.bar === 'behind' ? "Copy link. The address bar can't hold this batch: copy it here." : share === 'now' ? 'Copy link: it carries your signature' : 'Copy link', 'link', 'link', () => void copyShare(false))}
-    ${long ? tool(next ? 'tool primary' : 'tool', 'Save as file', LONG_TIP, 'download', 'file', saveSigned) : nothing}
+    ${tool(next && !long ? 'tool glint' : 'tool', 'Copy link', S.bar === 'behind' ? `${linkTip}. The address bar can't hold this batch: copy it here.` : linkTip, 'link', 'link', () => void copyShare(false))}
+    ${long ? tool(next ? 'tool glint' : 'tool', 'Save as file', LONG_TIP, 'download', 'file', saveSigned) : nothing}
     ${held ? tool('tool ghost', sigLabel, `${sigLabel} only`, 'signature', 'signature', () => void copyShare(true)) : nothing}
   </div>`
   return html`<div class="signature-panel">
@@ -2393,9 +2396,9 @@ function progressView() {
     connect: S.account ? 'done' : 'now',
     sign: !S.account ? 'todo' : yours.length && !remaining ? 'done' : 'now',
     share: !yours.length || remaining ? 'todo' : owed() ? 'now' : 'done',
-    signing: !S.account || undecided ? html`<button class="primary" disabled>Sign</button>`
+    signing: !S.account || undecided ? html`<button disabled>Sign</button>`
       : S.signing ? html`<b>${working} ${Math.min(done + 1, yours.length)} of ${yours.length}</b><button @click=${() => stop()}>Pause</button>`
-      : remaining ? html`<button class="primary" @click=${signAll} ?disabled=${busy}>${S.waiting ? 'Waiting for wallet…' : action}</button>${done ? html`<span class="muted small">${progress.replace(/^./, c => c.toUpperCase())}</span>` : nothing}`
+      : remaining ? html`<button class="glint" @click=${signAll} ?disabled=${busy}>${S.waiting ? 'Waiting for wallet…' : action}</button>${done ? html`<span class="muted small">${progress.replace(/^./, c => c.toUpperCase())}</span>` : nothing}`
       : html`<span class="done-msg">${finished}</span>`,
     under: !S.account ? nothing : S.signing ? html`${bar}${signingNow}` : remaining || yours.length ? bar : nothing,
   }
@@ -2407,7 +2410,7 @@ function progressView() {
       ${signingNow}`
     : remaining ? html`<div class="row">
         <span class="grow">${progress.replace(/^./, c => c.toUpperCase())}</span>
-        <button class="primary" @click=${onchain ? approveAll : signAll} ?disabled=${busy}>${S.waiting ? 'Waiting for wallet…' : action}</button>
+        <button class="glint" @click=${onchain ? approveAll : signAll} ?disabled=${busy}>${S.waiting ? 'Waiting for wallet…' : action}</button>
       </div>${bar}`
     : yours.length ? html`<div class="row">
         <span class="done-msg grow">✓ ${finished}${(uploading && !notUploaded) || confirming ? html` <span class="muted small">${confirming ? 'confirming…' : 'uploading…'}</span>` : nothing}</span>

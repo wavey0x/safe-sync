@@ -280,22 +280,30 @@ test.skipIf(!enabled)('an ordinary link with the same transactions as a link bat
   expect(await signedHere.js(`return [...document.querySelectorAll('.card .flow > .flow-step .step-n')].map(e => e.textContent + ' ' + e.classList[1])`)).toEqual(['1 now', '2 todo', '3 todo'])
   expect(await signedHere.js(`return [...document.querySelectorAll('.card .flow-step')].map(e => e.querySelector('.step-label').textContent + ': ' + [...e.querySelectorAll('.flow-act button')].map(b => (b.textContent.trim() || b.getAttribute('aria-label')) + (b.disabled ? ' (off)' : '')).join(', '))`))
     .toEqual(['Connect: Connect wallet', 'Sign: Sign (off)', 'Share the link: Copy link'])
-  expect(await signedHere.js(`return document.querySelector('button[aria-label="Copy link"]').classList.contains('primary') || !!document.querySelector('.signers')`)).toBe(false)
+  // The one action needed now has the light running around it: Connect wallet, then Sign, then Copy link. None is filled.
+  const lit = `[...document.querySelectorAll('.card.sticky .glint')].map(b => b.textContent.trim() || b.getAttribute('aria-label'))`
+  expect(await signedHere.js(`return ${lit}.concat(document.querySelectorAll('.card.sticky .primary').length)`)).toEqual(['Connect wallet', 0])
+  expect(await signedHere.js(`return document.querySelector('button[aria-label="Copy link"]').classList.contains('glint') || !!document.querySelector('.signers')`)).toBe(false)
+  expect(await signedHere.js(`return document.querySelector('button[aria-label="Copy link"]').dataset.tip`)).toBe('Copy link')
   await connect(signedHere, A0)
+  await signedHere.until(signedHere.button('Sign 1'), 'Sign')
+  expect(await signedHere.js(`return ${lit}`)).toEqual(['Sign 1'])
   await signedHere.click('Sign 1')
   await signedHere.until(`/Signed all 1/.test(document.body.innerText)`, 'a link signature')
   // Signed, the signature is nowhere but here: sharing the link is the step that stands out, and it is still owed when
   // the link is opened again. Copying the link is what settles it.
-  const owed = `document.querySelector('.share-step.now') && document.querySelector('button[aria-label="Copy link"]').classList.contains('primary')`
+  const owed = `document.querySelector('.share-step.now') && document.querySelector('button[aria-label="Copy link"]').classList.contains('glint')`
   await signedHere.until(owed, 'the link still to share')
   expect(await signedHere.js(`return [...document.querySelectorAll('.card .step-n')].map(e => e.textContent + ' ' + e.classList[1])`)).toEqual(['✓ done', '✓ done', '3 now'])
+  // The link's button says what it carries, beside the one that copies the signature alone.
+  expect(await signedHere.js(`return [...document.querySelectorAll('.signature-copy button')].map(b => b.dataset.tip)`)).toEqual(['Copy link with signature', 'Copy signature only'])
   // Who has signed so far is listed beside the count: here the connected account alone, marked as such.
   expect(await signedHere.js(`return [...document.querySelectorAll('.signers .signer')].map(e => e.className + ' ' + e.querySelector('.tap').dataset.tip)`)).toEqual([`signer me ${A0.address}`])
   await signedHere.go(asLink)
   await connect(signedHere, A0)
   await signedHere.until(owed, 'the link still to share on coming back')
   await signedHere.click('Copy link')
-  await signedHere.until(`document.querySelector('.share-step.done') && !document.querySelector('button[aria-label="Copy link"]').classList.contains('primary')`, 'the link shared')
+  await signedHere.until(`document.querySelector('.share-step.done') && !document.querySelector('button[aria-label="Copy link"]').classList.contains('glint')`, 'the link shared')
   const signed = await signedHere.copied()
   expect(sb.service.requests).toEqual([])
   const ordinary: Batch = { title: 'T', created: Date.now(), txs: [tx], labels: {}, src: null }, plain = await encodeBatch(ordinary)
@@ -897,6 +905,7 @@ test.skipIf(!enabled)('paste waits for owner reads without blocking a peer link 
     await p.until(`!document.querySelector('${field}')`, 'the field closed')
     // No button to read the Safes again: each row has its own, and coming back to the tab after a while reads them all.
     expect(await p.js(`return [...document.querySelectorAll('.signature-panel button:not(.tap)')].map(b => b.getAttribute('aria-label'))`)).toEqual(['Add signatures', 'Copy link', 'Copy signatures'])
+    expect(await p.js(`return [...document.querySelectorAll('.signature-copy button')].map(b => b.dataset.tip)`)).toEqual(['Copy link with signatures', 'Copy signatures only'])
     // Both signers are listed beside the count, with no wallet connected to mark either as the reader's own.
     expect(await p.js(`return [...document.querySelectorAll('.signers .signer')].map(e => e.className + ' ' + e.querySelector('.tap').dataset.tip.toLowerCase())`)).toEqual([A0.address, A1.address].map(a => `signer ${a.toLowerCase()}`).sort())
     // The manual clipboard fallback stays alongside its own explanation and can be dismissed.
