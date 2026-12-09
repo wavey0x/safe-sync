@@ -23,8 +23,8 @@ travel in links or approvals go on-chain (see [Without the Safe service](#withou
 ### 1. See the drift
 
 Paste the Safe's address. Safe Sync finds it on every chain and marks the odd ones out in amber. Click
-a chain to leave it out, then choose **Continue**. If you already have a Safe Sync batch file,
-**Open a batch file** takes you straight to its signing page with the signatures it contains.
+a chain to leave it out, then choose **Continue**. If someone sent you a batch as a file, drop it anywhere
+on the page (or choose it with **Open a batch file**): it opens like its link, with the signatures it holds.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/1-drift-dark.png">
@@ -97,19 +97,27 @@ click once.
 Choose the approval method on **Action**. **Safe service** is the default. The other two collect
 approvals independently of the Safe service.
 
-- **Share by link.** Paste a Safe Sync link or raw signature into **Paste a link or signature**.
-  The app checks it, merges new signatures and updates the address bar. You can do this without a
-  wallet, in any order. **Copy link** shares the batch with all signatures this browser has seen.
-  **Copy signature** copies raw signature data for someone who already has the batch. Each current owner
-  counts once per transaction. A shared link can carry a signature while its chain is offline.
-  If a batch outgrows the address bar, **Copy link** still copies the full batch.
+- **Share by link.** Each signer signs, then sends the batch back with **Copy link** (the link icon): it
+  holds the batch and every signature this browser has seen. **Add signatures** (the +) takes a link or raw
+  signature someone sent you: the app checks it, merges what's new and updates the address bar. You can do
+  this without a wallet, in any order. **Copy signature** copies only the signature data, for someone who
+  already has the batch. Each current owner counts once per transaction. A shared link can carry a
+  signature while its chain is offline.
+
+  Links are packed tightly: about 30 characters for each call that names a new address, so a batch of a
+  hundred such calls, fully signed, still fits one chat message. A batch too long for that gets a second
+  icon, **Save as file**. The file is only the link in a text file: dropped on Safe Sync it opens, and
+  dropped on the same batch already open it adds its signatures. If a batch outgrows the address bar,
+  **Copy link** still copies all of it.
 - **Approve on-chain.** Each signer sends `approveHash(safeTxHash)` to each Safe and pays its gas. Progress
   is read from the Safes themselves, so everyone sees the same count, and anyone can execute a Safe once it
   has enough. An approval still on its way is followed until it confirms, after a reload too, and isn't
   sent twice; if it was dropped, the row lets you approve again.
 
 The choice goes in the link, so it's part of the fingerprint, and a version of Safe Sync that doesn't know it
-refuses the link instead of using the Safe service. Before choosing:
+refuses the link instead of using the Safe service. Links made by earlier versions still open, as the same
+batch with the same fingerprint, and are passed on in the current, shorter format; a copy of Safe Sync from
+before that format can't open a new link. Before choosing:
 
 - The batch and its signatures sit after the link's `#`, which browsers don't send to the web host. The
   signed address can end up in browser history, and in history sync if it's on. Anyone holding a signed
@@ -129,7 +137,9 @@ review shows the function, named arguments with exact values (arrays and tuples 
 whether Sourcify matched the deployed code exactly or all but its metadata. A proxy without the function
 is decoded by the one implementation Sourcify resolves it to, shown beside it and read again for each
 review. Anything not decoded is
-flagged with its selector, target and bytes. Titles and address labels come from the proposer: they're
+flagged with its selector, target and bytes. Each call is one numbered line, with the contract named once
+above them when they share it; a long list shows its first five with the rest a click away, and **Raw**
+shows each call as the bytes it sends. Titles and address labels come from the proposer: they're
 context, not proof.
 
 Every review automatically looks up the verified ABI for each contract it needs. Your browser sends

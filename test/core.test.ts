@@ -1,10 +1,10 @@
 import { expect, test } from 'bun:test'
-import { concat, decodeFunctionData, encodeAbiParameters, encodeFunctionData, encodeFunctionResult, getAddress, hashTypedData, keccak256, toHex, type Address, type Hex } from 'viem'
+import { concat, decodeFunctionData, encodeAbiParameters, encodeFunctionData, encodeFunctionResult, getAddress, hashTypedData, keccak256, pad, parseAbi, toHex, type Address, type Hex } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
 import {
   pickNonce, settingsFrom, batchId, buildCalls, config, decodeBatch, delegateHash, delegateTypedData, describe, encodeBatch, findSafe, isStale, linesFromTx, linesFromTxBuilder,
-  normalizeSig, packMultiSend, packSigs, parseActions, parseProposersPath, parseTargets, payloadKey, proposersPath, readSafe, SAFE_ABI, safeTxHash, sigOwner, staleness, unpackMultiSend,
-  walletTypedData, type Tx,
+  normalizeSig, packMultiSend, packSigs, parseActions, parseProposersPath, parseTargets, payloadKey, proposersPath, readSafe, SAFE_ABI, safeTxHash, sigOwner, staleness, txBuilderFrom,
+  unpackMultiSend, walletTypedData, type Batch, type Tx,
 } from '../src/safe'
 
 // Real proposal queued in Safe{Wallet} (Transaction Builder) on 2026-10-25 for the plan's rotation example.
@@ -148,12 +148,65 @@ test('batch link round-trips and stores identical payloads once', async () => {
   const txs = [EXAMPLE, ...[10, 56, 100, 137, 8453, 42161].map(chainId => ({ ...other, chainId }))]
   const batch = { title: 'Rotate', created: 1, txs, labels: { [NAMES['winthorpe.eth'].toLowerCase()]: 'winthorpe.eth' }, src: { targets: 't', actions: 'a' } }
   const s = await encodeBatch(batch)
-  expect(s.length).toBeLessThan(800)
+  expect(s.length).toBeLessThan(420) // seven transactions of 370 bytes of calldata each
   const back = await decodeBatch(s)
   expect(back).toEqual(batch)
   expect(batchId(back)).toBe(batchId(batch))
   expect(new Set(txs.map(payloadKey)).size).toBe(1)
+  // One more Safe is one more address and its chain and nonce, not the calls again.
+  expect((await encodeBatch({ ...batch, txs: [...txs, { ...other, chainId: 250 }] })).length - s.length).toBeLessThan(12)
   await expect(decodeBatch(s.slice(0, -10))).rejects.toThrow()
+})
+
+test("a link holds calldata without its zero padding and a MultiSend as its calls: every transaction comes back byte for byte", async () => {
+  const MULTISEND = '0x40A2aCCbd92BCA938b02010E17A5b8929b49130D' as Address, named = (name: string) => getAddress(keccak256(toHex(name)).slice(0, 42))
+  const FACTORY = named('factory'), pool = (i: number) => named(`pool ${i}`)
+  const ramp = (i: number) => encodeFunctionData({ abi: parseAbi(['function ramp_A_gamma(address _pool, uint256 _future_A, uint256 _future_gamma, uint32 _future_time)']), args: [pool(i), 2_000_000n + BigInt(i), 2_000_000_000_000_000n, 1_797_085_127] })
+  // 40 calls on one contract, each naming another pool: what a governance batch is.
+  const calls = Array.from({ length: 40 }, (_, i) => ({ to: FACTORY, value: 0n, data: ramp(i) }))
+  const big: Tx = { chainId: 1, safe: ORIGINAL, nonce: 7, to: MULTISEND, value: '0', data: packMultiSend(calls), operation: 1 }
+  const own = ORIGINAL.slice(2).toLowerCase()
+  const odd: Tx[] = [
+    { ...big, nonce: 8, to: pool(1), data: '0x', operation: 0 }, // nothing but a target
+    { ...big, nonce: 9, to: ORIGINAL, value: (2n ** 256n - 1n).toString(), data: '0x12', operation: 0 }, // the largest value, on the Safe itself, with less than a selector
+    { ...big, nonce: 10, to: pool(2), value: '1', data: `0x12345678${'00'.repeat(31)}ff${'ab'.repeat(7)}`, operation: 1 }, // a DELEGATECALL; a word, then a tail that isn't one
+    // The Safe's own address twice, a full word, an empty one, one filled from the left (a bytes4), one with a zero in the middle.
+    { ...big, nonce: 11, to: pool(3), data: concat(['0xa9059cbb', pad(ORIGINAL), `0x${'ff'.repeat(32)}`, pad('0x'), pad('0xdeadbeef', { dir: 'right' }), pad('0x0100ff'), pad(ORIGINAL)]).toLowerCase() as Hex, operation: 0 },
+    { ...big, nonce: 12, data: `${packMultiSend(calls.slice(0, 2))}00` as Hex }, // a byte more than a MultiSend: kept as the bytes it is
+    { ...big, nonce: 13, data: packMultiSend([{ to: ORIGINAL, value: 5n, data: '0x' }, { to: pool(4), value: 0n, data: `0x23b872dd${own.padStart(64, '0')}` as Hex }]) }, // calls with a value, with no data, on the Safe, naming the Safe
+    // A DELEGATECALL inside a MultiSend stays one.
+    { ...big, nonce: 14, data: packMultiSend([{ to: pool(5), value: 0n, data: '0x12345678' }]).replace(/(0000000000000000000000000000000000000000000000000000000000000020[0-9a-f]{64})00/, '$101') as Hex },
+  ]
+  const batch: Batch = { title: 'Ramp 40 pools — ✓', created: 1_797_000_000_000, txs: [big, ...odd], labels: { [pool(1).toLowerCase()]: 'tricrypto.eth' }, src: { mode: 'replicate' }, signing: 'link' }
+  const back = await decodeBatch(await encodeBatch(batch))
+  expect(back).toEqual(batch)
+  expect(back.txs.map(safeTxHash)).toEqual(batch.txs.map(safeTxHash))
+  expect(unpackMultiSend(back.txs[7].data)[0].operation).toBe(1)
+  // The same calls on another Safe, with its own address where the first Safe's was: no second copy.
+  const there = '0x6d447e544D01a59cb0774763bf15526574CffFeD' as Address
+  const moved = odd.map(tx => ({ ...tx, chainId: 10, safe: there, to: tx.to === ORIGINAL ? there : tx.to, data: tx.data.replaceAll(own, there.slice(2).toLowerCase()) as Hex }))
+  const two = { ...batch, txs: [...batch.txs, ...moved] }
+  expect(await decodeBatch(await encodeBatch(two))).toEqual(two)
+  expect((await encodeBatch(two)).length - (await encodeBatch(batch)).length).toBeLessThan(odd.length * 8 + 40)
+  // 40 calls that each name a different address and amount: 27 characters for the address, which nothing shortens, and
+  // a few for the rest. Not the 434 characters of padded hex each call is.
+  const alone = (await encodeBatch({ ...batch, txs: [big] })).length
+  expect(alone).toBeLessThan(40 * 45)
+  expect(alone).toBeLessThan(big.data.length / 8)
+})
+
+test('a transaction written as Transaction Builder JSON reads back as the action lines it was', () => {
+  // A link doesn't carry the file its batch was made from: Edit rebuilds it from the first Safe's transaction.
+  const file = JSON.parse(txBuilderFrom(EXAMPLE, 'Rotate'))
+  expect(file).toMatchObject({ version: '1.0', chainId: '1', meta: { name: 'Rotate', createdFromSafeAddress: ORIGINAL } })
+  expect(file.transactions).toHaveLength(2)
+  expect(linesFromTxBuilder(file)).toBe(linesFromTx(EXAMPLE))
+  const single: Tx = { chainId: 10, safe: ORIGINAL, nonce: 1, to: OWNERS[0] as Address, value: '5', data: concat(['0xa9059cbb', pad(ORIGINAL), pad('0x01')]), operation: 0 }
+  expect(linesFromTxBuilder(JSON.parse(txBuilderFrom(single)))).toBe(linesFromTx(single))
+  expect(linesFromTxBuilder(JSON.parse(txBuilderFrom(single)))).toContain('{self}')
+  // When the address isn't "this Safe" on the batch's other Safes, it stays as written.
+  expect(linesFromTxBuilder(JSON.parse(txBuilderFrom(single, '', false)))).toBe(`${OWNERS[0]} value=5 ${single.data}`)
+  expect(() => txBuilderFrom({ ...single, operation: 1 })).toThrow('DELEGATECALL')
 })
 
 test('signatures are packed in ascending owner order, threshold only', () => {

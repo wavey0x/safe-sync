@@ -67,8 +67,8 @@ async function decodeOldSigs(s: string): Promise<{ k: Hex; s: [number, Hex][] }>
 export type RawSig = { sig: Hex; hash?: Hex; line: number }
 /** At most this many recoveries to match raw signatures without their safeTxHash: bare signatures × transactions. */
 export const MAX_MATCH = 2000
-/** An unsigned link's batch is at least this long (a one-transaction batch is longer): `#readme` and `#2` aren't links. */
-const MIN_BATCH = 96
+/** An unsigned link's batch is at least this long (the shortest Safe Sync makes is over 100): `#readme`, `#2` and a diff's anchor aren't links. */
+const MIN_BATCH = 80
 const HEX = /^0x[0-9a-fA-F]*$/, SIG_DIGITS = 130, HASH_DIGITS = 64
 const USE_LINK = 'Ask the signer to use Copy link'
 const short = (s: string) => (s.length > 14 ? `${s.slice(0, 6)}…${s.slice(-4)}` : s)
@@ -334,14 +334,16 @@ export function keepOwners(owners: readonly Address[], held: Held): number {
 export const FILE_HEAD = 'Safe Sync signed batch v1'
 export const MAX_FILE = MAX_LINK * 2 + MAX_SIG_PART + 4096
 export const fileText = (url: string) => `${FILE_HEAD}\n${url}\n`
-/** The batch and signatures in a file's text: refused, saying why, if it isn't one or was cut off. */
+/**
+ * The batch and signatures in a file's text. A file is a link that was too long to paste, so any text holding exactly one
+ * Safe Sync link reads: the file Safe Sync saves, or a link someone saved by hand. Refused, saying why, otherwise.
+ */
 export function readFile(text: string): { batch: string; sigs?: string } {
   if (text.length > MAX_FILE) throw new Error('That file is too large to be a Safe Sync batch')
-  const [head, link, ...rest] = text.split(/\r?\n/)
-  if (head?.trim() !== FILE_HEAD) throw new Error('Not a Safe Sync batch file')
-  const m = link?.trim().match(/#([A-Za-z0-9_-]+)(?:\.([A-Za-z0-9_-]+))?$/)
-  if (!m || rest.some(l => l.trim())) throw new Error('That batch file is cut off or damaged')
-  return { batch: m[1], sigs: m[2] }
+  let links: SignedItem[]
+  try { links = findSigned(text).filter(i => i.batch) } catch { throw new Error('That batch file is cut off or damaged') }
+  if (links.length !== 1) throw new Error(links.length ? 'That file holds more than one Safe Sync link' : 'No Safe Sync link in that file')
+  return links[0].sigs === undefined ? { batch: links[0].batch! } : { batch: links[0].batch!, sigs: links[0].sigs }
 }
 
 // ---------------------------------------------------------------- approvals on-chain

@@ -8,7 +8,7 @@ import { build } from '../scripts/build'
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { batchId, decodeBatch, encodeBatch, execData, normalizeSig, packMultiSend, parseActions, prepareTarget, readSafe, safeTxHash, short, walletTypedData, type Batch, type Tx } from '../src/safe'
+import { batchId, decodeBatch, encodeBatch, execData, normalizeSig, pack, packMultiSend, parseActions, prepareTarget, readSafe, safeTxHash, short, walletTypedData, type Batch, type Tx } from '../src/safe'
 import { approveData, encodeSigs, fileText } from '../src/sharing'
 import { startChrome, type Page } from './chrome'
 import { ACCOUNTS, SIMPLE_CHAIN_IDS, startSandbox, type Sandbox } from './sandbox'
@@ -71,8 +71,18 @@ async function holdRpc(p: Page, rpc: string) {
   await p.cdp('Fetch.enable', { patterns: [{ urlPattern: `${rpc}*` }] })
   return { held: () => paused.length, release: async () => { holding = false; await Promise.all(paused.map(requestId => p.cdp('Fetch.continueRequest', { requestId }))); await p.cdp('Fetch.disable') } }
 }
+const PASTE = 'textarea[aria-label="Paste a link or signature"]'
+/** Opens the field that takes signatures someone sent, with its button: it isn't on the page until asked for. */
+async function openPaste(p: Page) {
+  await p.until(`document.querySelector('${PASTE}') || document.querySelector('button[aria-label="Add signatures"]')`, 'the Add signatures button')
+  await p.js(`if (!document.querySelector('${PASTE}')) document.querySelector('button[aria-label="Add signatures"]').click()`)
+  await p.until(`document.querySelector('${PASTE}')`, 'the paste field')
+}
+/** What the paste field holds; nothing, once it has closed. */
+const pasted = (p: Page): Promise<string> => p.js(`return document.querySelector('${PASTE}')?.value ?? ''`)
 /** Exercise the browser’s paste event, including the no-click submission path. */
 async function pasteIntoBatch(p: Page, text: string) {
+  await openPaste(p)
   await p.js(`const clipboardData = new DataTransfer(); clipboardData.setData('text/plain', ${JSON.stringify(text)});
     document.querySelector('textarea[aria-label="Paste a link or signature"]').dispatchEvent(new ClipboardEvent('paste', {clipboardData, bubbles: true, cancelable: true}))`)
 }
@@ -94,7 +104,10 @@ test.skipIf(!enabled)('signatures by link: composed without the service, signed 
   await proposer.until(`document.querySelector('.signing .seg.on')?.textContent.trim() === 'Share by link'`, 'the approval method on Action')
   await proposer.click('Review 3 Safes')
   await proposer.until(`/3 ready to sign/.test(document.body.innerText) && !document.querySelector('main .spin')`, 'the review')
-  expect(await proposer.text()).toContain("Each Safe's on-chain nonce is used")
+  // Why nonces need agreeing on without the service is a hover away, not a paragraph.
+  expect(await proposer.js(`return document.querySelector('.review-method .info')?.dataset.tip`)).toContain("Each Safe's on-chain nonce is used")
+  expect(await proposer.text()).not.toContain('on-chain nonce is used')
+  expect(await proposer.js(`return !!document.querySelector('button[aria-label="Save as file"]')`)).toBe(false) // a link this short is only copied
   await proposer.click('Copy signing link')
   const link = await proposer.copied()
   const batch = await decodeBatch(link.split('#')[1])
@@ -106,8 +119,10 @@ test.skipIf(!enabled)('signatures by link: composed without the service, signed 
     const p = await chrome.page()
     if (noStore) await p.cdp('Page.addScriptToEvaluateOnNewDocument', { source: NO_SIG_STORE })
     await p.go(link)
-    await p.until(`document.querySelector('.signing-note') && document.querySelector('textarea[aria-label="Paste a link or signature"]')`, 'how signatures are shared')
-    expect(await p.js("return document.querySelector('.signing-note').open")).toBe(false)
+    await p.until(`document.querySelector('.method') && document.querySelector('button[aria-label="Add signatures"]')`, 'how signatures are shared')
+    // How they travel is a label by the fingerprint, its explanation a hover away; nothing to paste into until asked.
+    expect(await p.js(`return [document.querySelector('.method').textContent.trim(), document.querySelector('.method .info').dataset.tip]`)).toEqual(['Signatures by link', expect.stringContaining('not through the Safe service')])
+    expect(await p.js(`return !!document.querySelector('.signature-input') || !!document.querySelector('button[aria-label="Save as file"]')`)).toBe(false)
     expect(await p.text()).not.toContain('Save signed batch')
     expect(await p.js("return document.querySelector('.signature-count')?.textContent.includes('0 signatures')")).toBe(true)
     await connect(p, a)
@@ -157,8 +172,9 @@ test.skipIf(!enabled)('signatures by link: composed without the service, signed 
   await counts(coordinator, ['ready to execute', 'ready to execute', '2/3'])
   // Another batch's link is turned away.
   const other: Batch = { ...batch, txs: batch.txs.slice(0, 2) }
-  await coordinator.type('textarea[aria-label="Paste a link or signature"]', `${app}#${await encodeBatch(other)}.${a0.signed.slice(a0.signed.lastIndexOf('.') + 1)}`)
-  await coordinator.js("document.querySelector('textarea[aria-label=\"Paste a link or signature\"]').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}))")
+  await openPaste(coordinator)
+  await coordinator.type(PASTE, `${app}#${await encodeBatch(other)}.${a0.signed.slice(a0.signed.lastIndexOf('.') + 1)}`)
+  await coordinator.js(`document.querySelector('${PASTE}').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}))`)
   await coordinator.until(`/That link is for a different batch/.test(document.body.innerText)`, 'the other batch refused')
   // Still without a wallet, the coordinator copies one link with both; a browser that has never seen the batch opens it.
   await coordinator.click('Copy link')
@@ -184,7 +200,7 @@ test.skipIf(!enabled)('approvals on-chain: per-chain counts from each Safe, noth
   // A0 approves on both chains; the second chain holds its block back, so that approval is still on its way.
   const p0 = await chrome.page()
   await p0.go(link)
-  await p0.until(`/public and costs gas/.test(document.querySelector('.signing-note')?.textContent)`, 'what an approval costs')
+  await p0.until(`document.querySelector('.method')?.textContent.trim() === 'Approvals on-chain · gas required' && /public and costs gas/.test(document.querySelector('.method .info').dataset.tip)`, 'what an approval costs')
   await connect(p0, A0)
   await anvil(TWO, 'evm_setAutomine', [false])
   await p0.click('Approve 2')
@@ -427,10 +443,14 @@ test.skipIf(!enabled)('a slow Sourcify: each call reads Decoding… with no warn
   await p.until(`document.querySelectorAll('.change .verified').length === 7 && document.querySelector('.change .undecoded') && !/Decoding/.test(document.querySelector('main section').innerText)`, 'every call decoded or unknown')
   const done = await summaries(p)
   expect(done.map(s => [s.undecoded, s.retry, s.verified])).toEqual([[false, 0, 1], [true, 0, 0], [false, 0, 6]])
-  const call = (to: Address, limit: number | bigint) => new RegExp(`configureReserve\\(reserve ${short(to)} ?, limit ${limit}\\) on ${short(to)}`)
-  expect(done[0].text).toMatch(call(VAULT, 11n))
-  expect(done[1].text).toContain(`Unknown delegatecall selector 0x12345678 on ${short(UNKNOWN)}`)
-  for (const [i, to] of MANY.entries()) expect(done[2].text).toMatch(call(to, i))
+  // One call: its contract above it. Six calls on six contracts: numbered, each with its contract beneath it.
+  const call = (to: Address, limit: number | bigint) => `configureReserve(reserve ${short(to)}, limit ${limit})`
+  expect(done[0].text).toContain(`1 call on ${short(VAULT)}`)
+  expect(done[0].text).toContain(`${call(VAULT, 11n)}✓`)
+  expect(done[1].text).toContain(`1 call on ${short(UNKNOWN)}`)
+  expect(done[1].text).toContain('Unknown delegatecall selector 0x12345678, 4 bytes')
+  expect(done[2].text).toContain('6 calls')
+  for (const [i, to] of MANY.entries()) expect(done[2].text).toContain(`${i + 1} ${call(to, i)}✓ on ${short(to)}`)
   await expectNoReviewWideLookupUi(p)
   // Each contract once, however often the review drew itself while waiting.
   expect(asked.map(askedFor).sort()).toEqual(all)
@@ -489,14 +509,16 @@ test.skipIf(!enabled)("before any wallet: calls decoded by their contracts' veri
   expect(text).toContain('configureReserve(reserve')
   expect(text.replace(/,/g, '')).toContain('limit 372819')
   expect(text.replace(/,/g, '')).toContain('limit 372821')
-  expect(text).toMatch(/setRoutes\(routes \[\(target 0x\w+…\w+ , weight 3\), \(target this Safe, weight 9223372036854775808\)\], tag 0x/)
-  expect(text).toContain(`rebalance(amounts [1, ${big}], to this Safe) on ${short(PROXY)}`)
+  expect(text).toMatch(/setRoutes\(routes \[\(target 0x\w+…\w+, weight 3\), \(target this Safe, weight 9223372036854775808\)\], tag 0x/)
+  expect(text).toContain(`rebalance(amounts [1, ${big}], to this Safe)`)
+  expect(text).toContain(`1 call on ${short(PROXY)}`)
   // A contract Sourcify doesn't have stays unknown, marked on its own summary with its selector, target and bytes. One it
   // couldn't be asked about offers one Retry lookup, on that summary; nothing is said review-wide.
-  const UNVERIFIED_AT = `Unknown call selector 0x12345678 on ${short(UNVERIFIED)} , 6 bytes`
+  const UNVERIFIED_AT = 'Unknown call selector 0x12345678, 6 bytes'
   let marks = await summaries(p)
   expect(marks.map(s => [s.undecoded, s.retry, s.verified])).toEqual([[false, 0, 3], [false, 0, 1], [true, 0, 0], [false, 1, 0]])
   expect(marks[2].text).toContain(UNVERIFIED_AT)
+  expect(marks[2].text).toContain(`1 call on ${short(UNVERIFIED)}`)
   expect(marks[3].text).toContain(short(OFFLINE))
   expect(marks[3].text).not.toContain('configureReserve(')
   await expectNoReviewWideLookupUi(p)
@@ -519,7 +541,8 @@ test.skipIf(!enabled)("before any wallet: calls decoded by their contracts' veri
   await p.until(`document.querySelectorAll('.change .verified').length === 5 && ![...document.querySelectorAll('button')].some(b => b.textContent.trim() === 'Retry lookup')`, 'the call decoded on a second try')
   marks = await summaries(p)
   expect(marks.map(s => [s.undecoded, s.retry, s.verified])).toEqual([[false, 0, 3], [false, 0, 1], [true, 0, 0], [false, 0, 1]])
-  expect(marks[3].text).toMatch(new RegExp(`configureReserve\\(reserve ${short(VAULT)} ?, limit 5\\) on ${short(OFFLINE)}`))
+  expect(marks[3].text).toContain(`1 call on ${short(OFFLINE)}`)
+  expect(marks[3].text).toContain(`configureReserve(reserve ${short(VAULT)}, limit 5)✓`)
   // Asked again once for the contract that failed, nothing else.
   expect(asked.filter(a => askedFor(a) === `8453 ${OFFLINE} abi,compilation.name`)).toHaveLength(2)
   expect(asked).toHaveLength(7)
@@ -805,27 +828,35 @@ test.skipIf(!enabled)('paste waits for owner reads without blocking a peer link 
   const raw = await A0.sign({ hash }), peer = await A1.sign({ hash })
   const peerLink = link + '.' + encodeSigs(batch, [{ i: 0, owner: A1.address, sig: peer }])
   const p = await chrome.page(), hold = await holdRpc(p, sb.rpc[TWO])
-  const field = 'textarea[aria-label="Paste a link or signature"]'
+  const field = PASTE
   try {
     await p.go(link)
-    await p.until(`document.querySelector('${field}')`, 'the paste field')
+    // The field opens from its button, with the cursor in it, and closes with Escape or the button.
+    await openPaste(p)
+    expect(await p.js(`return document.activeElement === document.querySelector('${field}') && document.querySelector('button[aria-label="Add signatures"]').getAttribute('aria-expanded')`)).toBe('true')
+    await p.js(`document.querySelector('${field}').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`)
+    await p.until(`!document.querySelector('${field}') && document.querySelector('button[aria-label="Add signatures"]').getAttribute('aria-expanded') === 'false'`, 'the field closed')
     await pasteIntoBatch(p, raw)
     await p.until(`document.querySelector('.merge-note')?.textContent.includes('Checking Safe owners')`, 'waiting for Safe owners')
+    // What's taken in closes the field behind it; what isn't stays, to be put right.
     await addLinks(p, peerLink, 'Added 1 signature')
-    expect(await p.js(`return document.querySelector('${field}').value`)).toBe('')
+    await p.until(`!document.querySelector('${field}')`, 'the field closed once its link was added')
     await pasteIntoBatch(p, 'bad input')
     await p.until("document.querySelector('.merge-note.bad')", 'invalid paste feedback')
     await hold.release()
     await p.until("document.querySelector('.signature-count')?.textContent.includes('2 of 2')", 'the original paste synced automatically')
-    expect(await p.js(`return document.querySelector('${field}').value`)).toBe('bad input')
+    expect(await pasted(p)).toBe('bad input')
     expect(await p.js("return !!document.querySelector('.merge-note.bad')")).toBe(true)
     await p.type(field, raw)
-    await p.js("document.querySelector('[aria-label=\"Sync signatures\"]').click()")
+    await p.js("document.querySelector('.signature-input [aria-label=\"Add\"]').click()")
     await p.until("document.querySelector('.merge-note')?.textContent === 'Already included'", 'the text submitted with the arrow')
-    expect(await p.js(`return document.querySelector('${field}').value`)).toBe('')
+    expect(await pasted(p)).toBe('')
+    await openPaste(p)
     await p.js(`const el = document.querySelector('${field}'); el.value = ${JSON.stringify(peerLink)};
       el.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: el.value, bubbles: true }))`)
-    await p.until(`document.querySelector('${field}').value === '' && document.querySelector('.merge-note')?.textContent === 'Already included'`, 'a phone keyboard clipboard insertion')
+    await p.until(`!document.querySelector('${field}') && document.querySelector('.merge-note')?.textContent === 'Already included'`, 'a phone keyboard clipboard insertion')
+    // No button to read the Safes again: each row has its own, and coming back to the tab after a while reads them all.
+    expect(await p.js(`return [...document.querySelectorAll('.signature-panel button')].map(b => b.getAttribute('aria-label'))`)).toEqual(['Add signatures', 'Copy link', 'Copy signatures'])
     // The manual clipboard fallback stays alongside its own explanation and can be dismissed.
     await p.js("navigator.clipboard.writeText = async () => { throw new Error('Clipboard denied') }")
     await p.click('Copy link')
@@ -836,52 +867,152 @@ test.skipIf(!enabled)('paste waits for owner reads without blocking a peer link 
   } finally { await p.cdp('Fetch.disable') }
 }, 60_000)
 
-test.skipIf(!enabled)('a legacy file too large for the address bar shares its complete link or raw signature through the clipboard', async () => {
-  // A proposer's note no link can hold: random, so it doesn't compress.
-  const note = Array.from(crypto.getRandomValues(new Uint8Array(75_000)), b => b.toString(16).padStart(2, '0')).join('')
-  const batch: Batch = { title: 'Long', created: Date.now(), txs: [await noop(TWO, A0.address)], labels: {}, src: { note }, signing: 'link' }
+/** A file dragged onto the page and dropped, as the browser reports it. */
+const dropFile = (p: Page, name: string, text: string, over = false) => p.js(`const dataTransfer = new DataTransfer(); dataTransfer.items.add(new File([${JSON.stringify(text)}], ${JSON.stringify(name)}, { type: 'text/plain' }))
+  for (const type of ${JSON.stringify(over ? ['dragenter', 'dragover'] : ['dragenter', 'dragover', 'drop'])}) window.dispatchEvent(new DragEvent(type, { dataTransfer, bubbles: true, cancelable: true }))`)
+
+test.skipIf(!enabled)('a batch too long to paste travels as a file: saved from its icon, opened by choosing or dropping it, and its signatures added by dropping it on the same batch', async () => {
+  // Calldata no link can shorten: random bytes, sent to an account. Far more than one chat message, or this address bar, holds.
+  const data = `0x${Array.from(crypto.getRandomValues(new Uint8Array(60_000)), b => b.toString(16).padStart(2, '0')).join('')}` as Hex
+  const batch: Batch = { title: 'Long', created: Date.now(), txs: [{ ...(await noop(TWO, A0.address)), data }], labels: {}, src: { mode: 'replicate' }, signing: 'link' }
   const dir = mkdtempSync(join(tmpdir(), 'safe-sync-files-')), file = (name: string, text: string) => (writeFileSync(join(dir, name), text), join(dir, name))
-  const unsigned = file('unsigned.txt', fileText(`${app}#${await encodeBatch(batch)}`))
-  const open = async (path: string, noSignatureStorage = false) => {
+  const url = `${app}#${await encodeBatch(batch)}`
+  expect(url.length).toBeGreaterThan(65_536)
+  const fresh = async (noSignatureStorage = false) => {
     const p = await chrome.page()
+    await fakeSourcify(p, () => ({ status: 404 }))
+    // What Save as file writes is kept for the test to read, in place of a download.
+    await p.cdp('Page.addScriptToEvaluateOnNewDocument', { source: `URL.createObjectURL = blob => { blob.text().then(t => { window.__saved = t }); return 'about:blank#saved' }
+      HTMLAnchorElement.prototype.click = function () { window.__savedAs = this.download }` })
     if (noSignatureStorage) await p.cdp('Page.addScriptToEvaluateOnNewDocument', { source: NO_SIG_STORE + `
       for (const key of ['replaceState', 'pushState']) {
         const original = history[key].bind(history)
         history[key] = (...args) => { if (String(args[2]).length > 65536) throw new Error('URL too long'); return original(...args) }
       }` })
     await p.go(app)
-    expect(await p.text()).toContain('Open a batch file')
-    await p.upload('input[type=file]', path)
-    await p.until(`document.querySelector('.fingerprint')?.textContent === ${JSON.stringify(batchId(batch))}`, 'the batch from its file')
     return p
   }
-  const stale = await open(unsigned)
-  const signer = await open(unsigned, true)
-  expect(await here(signer)).toBe(app) // too long for the address bar, which says so
-  expect(await signer.text()).toContain('Address bar out of date')
+  const opened = (p: Page, count: string) => p.until(`document.querySelector('.fingerprint')?.textContent === ${JSON.stringify(batchId(batch))} && document.querySelector('.signature-count')?.textContent.includes(${JSON.stringify(count)})`, `the batch with ${count} signatures`)
+  const saved = async (p: Page): Promise<{ name: string; text: string }> => {
+    await p.until('window.__saved && window.__savedAs', 'a saved file')
+    return p.js('const f = { name: window.__savedAs, text: window.__saved }; window.__saved = window.__savedAs = undefined; return f')
+  }
+
+  // Chosen with Open a batch file, whose icon says what it takes: the file Safe Sync saves, or the link in any text file.
+  const signer = await fresh(true)
+  expect(await signer.js(`return document.querySelector('.file-option').dataset.tip`)).toContain('any text file holding a Safe Sync link')
+  await signer.upload('input[type=file]', file('by-hand.txt', `Please sign:\n${url}\n`))
+  await opened(signer, '0 of 2')
+  expect(await here(signer)).toBe(app) // too long for this address bar: Copy link says so, and still copies it whole
+  expect(await signer.js(`return document.querySelector('button[aria-label="Copy link"]').dataset.tip`)).toContain("address bar can't hold")
   await connect(signer, A0)
   await signer.click('Sign 1')
   await signer.until(`/Signed all 1/.test(document.body.innerText)`, 'signed')
   expect(await signer.text()).toContain('Storage unavailable')
   await signer.js(`document.querySelector('button[aria-label="Settings"]').click()`)
   await signer.js(`document.querySelector('button[aria-label="Close settings"]').click()`)
-  await signer.until(`document.querySelector('.fingerprint')?.textContent === ${JSON.stringify(batchId(batch))} && document.querySelector('.signature-count')?.textContent.includes('1 of 2')`, 'the batch and its signature after Settings')
+  await opened(signer, '1 of 2')
+  await signer.click('Copy link')
+  const full = await signer.copied()
+  expect(full.startsWith(`${url}.`)).toBe(true)
+  // Too long for a chat message, so a second icon saves it as a file, named by its fingerprint. Its tooltip says why.
+  expect(await signer.js(`return document.querySelector('button[aria-label="Save as file"]').dataset.tip`)).toContain('too long for one chat message')
+  await signer.click('Save as file')
+  const signedFile = await saved(signer)
+  expect(signedFile).toEqual({ name: `safe-sync-${batchId(batch)}.txt`, text: fileText(full) })
   await signer.click('Copy signature')
   const raw = await signer.copied()
   expect(raw).toMatch(/^0x[0-9a-f]{130}$/i)
-  await counts(stale, ['0/2'])
-  await addLinks(stale, raw, 'Added 1 signature')
+
+  // Dropped anywhere on an empty page, the saved file opens with its signature. While it's held over the page, the page says so.
+  const other = await fresh()
+  await dropFile(other, signedFile.name, signedFile.text, true)
+  await other.until(`document.querySelector('.drop-over')?.textContent.trim() === 'Drop to open'`, 'the page taking a file')
+  await dropFile(other, signedFile.name, signedFile.text)
+  await opened(other, '1 of 2')
+  expect(await other.js(`return !!document.querySelector('.drop-over')`)).toBe(false)
+  expect((await here(other)).startsWith(`${url}.`)).toBe(true)
+  // The unsigned batch open elsewhere takes the file's signature when it's dropped there: the same as pasting its link.
+  const stale = await fresh()
+  await dropFile(stale, 'unsigned.txt', fileText(url))
+  await opened(stale, '0 of 2')
+  await dropFile(stale, signedFile.name, signedFile.text)
+  await stale.until(`document.querySelector('.merge-note')?.innerText.includes('Added 1 signature')`, 'the dropped signature added')
   await counts(stale, ['1/2'])
   await addLinks(stale, raw, 'Already included')
-  expect((await here(stale)).length).toBeGreaterThan(65_536)
-  await signer.click('Copy link')
-  const full = await signer.copied()
-  expect(full.length).toBeGreaterThan(65_536)
-  const clean = await chrome.page()
-  await clean.go(full)
-  await counts(clean, ['1/2'])
-  const legacy = await open(file('signed.txt', fileText(full)))
-  await counts(legacy, ['1/2'])
-  await addLinks(clean, fileText(full), 'Already included')
+  // A file that isn't a batch says so where the batch is, and leaves it open.
+  await dropFile(stale, 'notes.txt', 'nothing to sign here')
+  await stale.until(`/No Safe Sync link in that file/.test(document.body.innerText)`, 'why the file did not open')
+  await opened(stale, '1 of 2')
+  // Dragged text isn't a file: the page leaves it alone.
+  await stale.js(`const dataTransfer = new DataTransfer(); dataTransfer.setData('text/plain', 'x'); window.dispatchEvent(new DragEvent('dragenter', { dataTransfer, bubbles: true, cancelable: true }))`)
+  expect(await stale.js(`return !!document.querySelector('.drop-over')`)).toBe(false)
   expect(sb.service.requests).toEqual([])
 }, 120_000)
+
+test.skipIf(!enabled)('a link from before the short format is passed on short, as the same batch; Edit rebuilds its draft from its transactions alone', async () => {
+  // One call repeated on three Safes, as an earlier version linked it: compressed JSON holding the whole draft, with the
+  // Transaction Builder file it came from.
+  const data = encodeFunctionData({ abi: parseAbi(['function getThreshold() view returns (uint256)']) }) // on the Safe itself: it changes nothing
+  const txs = await Promise.all([ONE, TWO, THREE].map(async chainId => ({ ...(await noop(chainId)), data })))
+  const batch: Batch = { title: 'Call getThreshold on 3 Safes', created: Date.now(), txs, labels: {}, src: { mode: 'replicate' }, signing: 'link' }
+  const source = JSON.stringify({ version: '1.0', chainId: String(ONE), meta: { name: 'Transfer', description: Array.from(crypto.getRandomValues(new Uint8Array(2000)), b => b.toString(16).padStart(2, '0')).join(''), createdFromSafeAddress: sb.team }, transactions: [{ to: sb.team, value: '0', data }] })
+  const draft = { safes: [sb.team], mode: 'replicate', owners: [], threshold: null, startedFrom: '', excluded: [], source, nonces: {}, signing: 'link' }
+  const old = `${app}#${await pack(JSON.stringify({ v: 2, m: 'link', title: batch.title, created: batch.created, labels: {}, src: draft,
+    p: [['self', '0', data, 0]], t: txs.map(tx => [tx.chainId, tx.safe, tx.nonce, 0]) }))}`
+  const now = `${app}#${await encodeBatch(batch)}`
+  expect(old.length).toBeGreaterThan(now.length * 4)
+
+  // Opened, the address bar and Copy link hold it in today's format: the same transactions and fingerprint, without the draft.
+  const signer = await chrome.page()
+  await fakeSourcify(signer, () => ({ status: 404 }))
+  await signer.go(old)
+  await signer.until(`document.querySelector('.fingerprint')?.textContent === ${JSON.stringify(batchId(batch))} && document.querySelector('button[aria-label="Copy link"]:not(:disabled)')`, 'the batch from the earlier link')
+  await signer.click('Copy link')
+  const brief = await signer.copied()
+  expect(brief).toBe(now)
+  expect(await here(signer)).toBe(now)
+
+  // Edit, from the short link in a browser that never had the draft: the same Safes, chains and calls, so the same batch again.
+  const editor = await chrome.page()
+  await fakeSourcify(editor, () => ({ status: 404 }))
+  await editor.go(brief)
+  await editor.until(`document.querySelector('.fingerprint')?.textContent === ${JSON.stringify(batchId(batch))}`, 'the batch from the short link')
+  await editor.click('Edit')
+  await editor.until(`/1 call from a Transaction Builder file/.test(document.body.innerText) && document.querySelector('.signing .seg.on')?.textContent.trim() === 'Share by link'`, 'the draft rebuilt')
+  await editor.click('Review 3 Safes')
+  await editor.until(`/3 ready to sign/.test(document.body.innerText) && !document.querySelector('main .spin')`, 'the review again')
+  await editor.click('Copy signing link')
+  const again = await decodeBatch((await editor.copied()).split('#')[1])
+  expect(again.txs).toEqual(batch.txs)
+  expect(batchId(again)).toBe(batchId(batch))
+  expect(again.src).toEqual({ mode: 'replicate' })
+  expect(sb.service.requests).toEqual([])
+}, 120_000)
+
+test.skipIf(!enabled)('a long list of calls shows its first five with the rest one click away, and each call as its bytes on request', async () => {
+  const VAULT = getAddress(`0x${'c0de'.repeat(10)}`), configure = (limit: bigint) => encodeFunctionData({ abi: parseAbi(['function configureReserve(address reserve, uint256 limit)']), args: [VAULT, limit] })
+  const calls = Array.from({ length: 12 }, (_, i) => ({ to: VAULT, value: 0n, data: configure(BigInt(i)) }))
+  const tx: Tx = { ...(await noop(ONE)), to: '0x40A2aCCbd92BCA938b02010E17A5b8929b49130D', data: packMultiSend(calls), operation: 1 }
+  const p = await chrome.page()
+  await fakeSourcify(p, (chainId, address) => ({ body: { chainId: String(chainId), address, match: 'exact_match', runtimeMatch: 'exact_match', abi: parseAbi(['function configureReserve(address reserve, uint256 limit)']), compilation: { name: 'ReserveVault' } } }))
+  await p.go(`${app}#${await encodeBatch({ title: 'Reserves', created: Date.now(), txs: [tx], labels: {}, src: null, signing: 'link' })}`)
+  const rows = `[...document.querySelectorAll('.calls > li')].map(li => li.innerText.replace(/\\s+/g, ' '))`
+  await p.until(`document.querySelectorAll('.calls .verified').length === 5`, 'the first five calls, decoded')
+  // The contract every call is made on is said once, above them; each line is its number and its call.
+  expect(await p.js(`return document.querySelector('.calls-head .grow').innerText.replace(/\\s+/g, ' ')`)).toBe(`12 calls on ${short(VAULT)}`)
+  expect(await p.js(`return ${rows}`)).toEqual([0, 1, 2, 3, 4].map(i => `${i + 1} configureReserve(reserve ${short(VAULT)}, limit ${i})✓`))
+  const more = `document.querySelector('.more-calls')`
+  expect(await p.js(`return [${more}.innerText.trim(), ${more}.getAttribute('aria-expanded'), !!${more}.querySelector('svg')]`)).toEqual(['Show 7 more calls', 'false', true])
+  await p.click('Show 7 more calls')
+  await p.until(`document.querySelectorAll('.calls > li').length === 12 && document.querySelectorAll('.calls .verified').length === 12`, 'every call')
+  // As bytes: what each call sends, in full, to check against another source.
+  await p.click('Raw')
+  expect(await p.js(`return ${rows}`)).toEqual(calls.map((c, i) => `${i + 1} ${c.data}`))
+  await p.click('Decoded')
+  await p.click('Show fewer')
+  await p.until(`document.querySelectorAll('.calls > li').length === 5`, 'the list folded again')
+  // An address in a call is copied by clicking it.
+  await p.js(`document.querySelector('.calls .tap').click()`)
+  expect(await p.copied()).toBe(VAULT)
+}, 60_000)

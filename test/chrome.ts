@@ -52,7 +52,8 @@ export async function startChrome(path: string) {
       await until(`document.readyState === 'complete' && document.querySelector('main')`, url)
       await js('navigator.clipboard.writeText = async t => { window.__copied = t }')
     }
-    const button = (label: string) => `[...document.querySelectorAll('button')].find(b => b.textContent.trim() === ${JSON.stringify(label)} && !b.disabled)`
+    /** A button by its text or, for one that is only an icon, by its name. */
+    const button = (label: string) => `[...document.querySelectorAll('button')].find(b => (b.textContent.trim() || b.getAttribute('aria-label')) === ${JSON.stringify(label)} && !b.disabled)`
     async function click(label: string) {
       await until(button(label), `a "${label}" button`)
       await js(`${button(label)}.click()`)

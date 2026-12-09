@@ -1,8 +1,8 @@
 // Core logic: parse the proposer's input, build one Safe transaction per target,
 // hash/simulate/sign/execute it. No UI and no network state beyond RPC reads.
 import {
-  concat, createPublicClient, decodeAbiParameters, decodeFunctionData, encodeFunctionData, encodePacked,
-  getAddress, hashDomain, hashMessage, hashStruct, hashTypedData, fallback, hexToBigInt, http, isAddress, keccak256,
+  bytesToHex, concat, createPublicClient, decodeAbiParameters, decodeFunctionData, encodeFunctionData, encodePacked,
+  getAddress, hashDomain, hashMessage, hashStruct, hashTypedData, fallback, hexToBigInt, hexToBytes, http, isAddress, keccak256,
   parseAbi, parseAbiItem, parseEther, recoverAddress, size, slice, toHex,
   type AbiFunction, type AbiParameter, type Address, type Hex, type PublicClient,
 } from 'viem'
@@ -278,6 +278,21 @@ export function linesFromTx(t: { safe: string; to: string; value: string; data: 
   const data = (t.data ?? '0x') as Hex
   if (t.operation === 1 && MULTISEND_SET.has(t.to.toLowerCase())) return unpackMultiSend(data).map(c => replicateLine(c, t.safe)).join('\n')
   return replicateLine({ to: t.to, value: t.value, data, operation: t.operation }, t.safe)
+}
+
+/**
+ * One Safe transaction as Transaction Builder JSON, its calls exactly as they are. A link doesn't carry the source its
+ * batch was made from, so Edit starts from this: read back, it gives the same action lines. `self` says the Safe's own
+ * address in its calls means "this Safe", whichever Safe repeats them; without it the address stays as written.
+ */
+export function txBuilderFrom(tx: Tx, name = '', self = true): string {
+  const calls = tx.operation === 1 && MULTISEND_SET.has(tx.to.toLowerCase()) ? unpackMultiSend(tx.data)
+    : [{ to: tx.to, value: BigInt(tx.value), data: tx.data, operation: tx.operation as number }]
+  if (calls.some(c => c.operation !== 0)) throw new Error("A DELEGATECALL can't be written as Transaction Builder JSON")
+  return JSON.stringify({
+    version: '1.0', chainId: String(tx.chainId), meta: { name, ...(self ? { createdFromSafeAddress: tx.safe } : {}) },
+    transactions: calls.map(c => ({ to: c.to, value: c.value.toString(), data: c.data })),
+  })
 }
 
 /** ENS names are resolved once, on Ethereum, when preparing; the batch stores addresses only. */
@@ -636,27 +651,34 @@ export function execData(tx: Tx, sigs: { owner: Address; sig: Hex }[], threshold
 
 // ---------------------------------------------------------------- batch link
 
-// The link stores each distinct payload once, with the Safe's own address as {self},
-// so the same change on 30 Safes costs barely more than on one. An ordinary link is version 1, as it always was; a link
-// or on-chain batch is version 2 with its mode in `m`, so a version that doesn't know the mode refuses the link.
+// A link is its batch, deflated, as base64url. What's written now is version 3, in bytes, and as short as the batch
+// allows: each distinct payload once, without the Safe's own address (so the same change on 30 Safes costs barely more
+// than on one), a MultiSend as its calls, and each ABI word without its zero padding. Versions 1 and 2 were JSON and
+// still open: 1 an ordinary link, 2 a link or on-chain batch with its mode in `m`. A link whose version or mode isn't
+// known is refused, never read as something else.
 type Packed = { v: 1 | 2; m?: Batch['signing']; title: string; created: number; labels: Record<string, string>; src: unknown; p: [string, string, string, number][]; t: [number, string, number, number][] }
 
 /** Anything in a link bigger than this, as text or inflated, isn't something Safe Sync made. */
 export const MAX_LINK = 1 << 20
+/** The most calldata a link's payloads, and then its transactions, may come to once their padding is back. */
+const MAX_DATA = 4 << 20
 
-/** JSON → deflate → base64url: what goes after a link's #. */
-export async function pack(json: string): Promise<string> {
-  const buf = new Uint8Array(await new Response(new Blob([json]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer())
-  return base64url(buf)
+/** Bytes → deflate → base64url: what goes after a link's #. */
+async function deflate(bytes: Uint8Array): Promise<string> {
+  return base64url(new Uint8Array(await new Response(new Blob([bytes as BlobPart]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer()))
 }
+/** JSON → deflate → base64url: how versions 1 and 2 were written, and signatures once were. */
+export const pack = (json: string): Promise<string> => deflate(new TextEncoder().encode(json))
 
 export function base64url(bytes: Uint8Array): string {
   let bin = ''
   for (const b of bytes) bin += String.fromCharCode(b)
   return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 }
-/** The reverse of pack, refusing to inflate past MAX_LINK. */
-export async function unpack(s: string): Promise<string> {
+/** The reverse of pack. */
+export const unpack = async (s: string): Promise<string> => new TextDecoder().decode(await inflate(s))
+/** The reverse of deflate, refusing to inflate past MAX_LINK. */
+async function inflate(s: string): Promise<Uint8Array> {
   if (s.length > MAX_LINK || !/^[A-Za-z0-9_-]*$/.test(s)) throw new Error('Not a Safe Sync link')
   const bin = Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0))
   const reader = new Blob([bin]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader()
@@ -667,25 +689,226 @@ export async function unpack(s: string): Promise<string> {
     if ((total += value.length) > MAX_LINK) { await reader.cancel(); throw new Error('Too long') }
     parts.push(value)
   }
-  return new TextDecoder().decode(await new Blob(parts as BlobPart[]).arrayBuffer())
+  return new Uint8Array(await new Blob(parts as BlobPart[]).arrayBuffer())
+}
+
+// Version 3, in order (whole numbers are varints, 7 bits a byte, low bits first; text carries its length in bytes):
+//   3, the mode (0 Safe service, 1 link, 2 on-chain), the title, when it was made, the labels (address, name),
+//   the draft as JSON (empty: none), the payloads, then each transaction: chain, Safe, nonce, which payload.
+// A payload: flags (1 DELEGATECALL, 2 to the Safe itself, 4 a MultiSend as its calls), its target unless that's the
+// Safe, its value, its calldata, and where in that calldata the Safe's own address goes back.
+// Calldata: a selector and whole ABI words go word by word, each as how many zero bytes lead it (or, from 0x40, trail
+// it) and then the rest; anything else as it is. A MultiSend is each call's operation, target, value and calldata.
+type Writer = ReturnType<typeof writer>
+type Reader = ReturnType<typeof reader>
+function writer() {
+  const out: number[] = []
+  const w = {
+    u8: (n: number) => void out.push(n),
+    int: (n: number) => {
+      if (!Number.isSafeInteger(n) || n < 0) throw new Error('Bad number')
+      do { const low = n % 128; n = Math.floor(n / 128); out.push(n ? low | 128 : low) } while (n)
+    },
+    bytes: (b: Uint8Array) => { for (const x of b) out.push(x) },
+    text: (s: string) => { const b = new TextEncoder().encode(s); w.int(b.length); w.bytes(b) },
+    /** A uint256 as its length and its bytes, without leading zeros. */
+    num: (v: bigint) => {
+      const h = v.toString(16), b = v ? hexToBytes(`0x${h.length % 2 ? '0' : ''}${h}`) : new Uint8Array()
+      if (v < 0n || b.length > 32) throw new Error('Bad number')
+      out.push(b.length); w.bytes(b)
+    },
+    done: () => Uint8Array.from(out),
+  }
+  return w
+}
+function reader(b: Uint8Array) {
+  let at = 0
+  const take = (n: number) => {
+    if (!Number.isSafeInteger(n) || n < 0 || n > b.length - at) throw new Error('Cut off')
+    return b.subarray(at, (at += n))
+  }
+  const r = {
+    take, u8: () => take(1)[0],
+    int: () => {
+      for (let v = 0, unit = 1, i = 0; i < 8; i++, unit *= 128) {
+        const x = take(1)[0]
+        v += (x & 127) * unit
+        if (x < 128) { if (!Number.isSafeInteger(v)) break; return v }
+      }
+      throw new Error('Bad number')
+    },
+    text: () => new TextDecoder('utf-8', { fatal: true }).decode(take(r.int())),
+    num: () => { const n = take(1)[0]; if (n > 32) throw new Error('Bad number'); return big(take(n)) },
+    end: () => at === b.length,
+  }
+  return r
+}
+const big = (b: Uint8Array) => (b.length ? hexToBigInt(bytesToHex(b)) : 0n)
+const word = (v: bigint) => hexToBytes(toHex(v, { size: 32 }))
+const sameBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((x, i) => x === b[i])
+/** Room left for calldata being rebuilt: checked before anything that size is made. */
+type Room = { left: number }
+const spend = (room: Room, n: number) => { if (!((room.left -= n) >= 0)) throw new Error('Too long') }
+
+function putData(w: Writer, d: Uint8Array) {
+  const words = (d.length - 4) / 32
+  if (words < 1 || !Number.isInteger(words)) { w.int(d.length * 2); return w.bytes(d) }
+  w.int(words * 2 + 1); w.bytes(d.subarray(0, 4))
+  for (let i = 4; i < d.length; i += 32) {
+    const x = d.subarray(i, i + 32)
+    let lead = 0, trail = 0
+    while (lead < 32 && !x[lead]) lead++
+    while (trail < 32 - lead && !x[31 - trail]) trail++
+    if (trail > lead) { w.u8(0x40 | trail); w.bytes(x.subarray(0, 32 - trail)) } else { w.u8(lead); w.bytes(x.subarray(lead)) }
+  }
+}
+function getData(r: Reader, room: Room): Uint8Array {
+  const head = r.int(), n = Math.floor(head / 2)
+  if (head % 2 === 0) { spend(room, n); return r.take(n) }
+  spend(room, 4 + 32 * n)
+  const d = new Uint8Array(4 + 32 * n)
+  d.set(r.take(4))
+  for (let i = 4; i < d.length; i += 32) {
+    const c = r.u8()
+    if (c <= 32) d.set(r.take(32 - c), i + c)
+    else if (c > 0x40 && c < 0x60) d.set(r.take(32 - (c & 31)), i)
+    else throw new Error('Bad calldata')
+  }
+  return d
+}
+
+type Inner = { op: number; to: Uint8Array; value: bigint; data: Uint8Array }
+const MULTISEND = [0x8d, 0x80, 0xff, 0x0a] // multiSend(bytes)
+/** multiSend(bytes) calldata as its calls, only when these are exactly the bytes those calls encode to. */
+function splitMultiSend(d: Uint8Array): Inner[] | undefined {
+  if (d.length < 68 || MULTISEND.some((x, i) => d[i] !== x) || big(d.subarray(4, 36)) !== 32n) return
+  const len = big(d.subarray(36, 68))
+  if (len > BigInt(d.length)) return
+  const n = Number(len), packed = d.subarray(68, 68 + n), calls: Inner[] = []
+  if (d.length !== 68 + Math.ceil(n / 32) * 32 || d.subarray(68 + n).some(x => x)) return
+  for (let i = 0; i < n;) {
+    if (n - i < 85) return
+    const size = big(packed.subarray(i + 53, i + 85))
+    if (packed[i] > 1 || size > BigInt(n - i - 85)) return
+    calls.push({ op: packed[i], to: packed.subarray(i + 1, i + 21), value: big(packed.subarray(i + 21, i + 53)), data: packed.subarray(i + 85, i + 85 + Number(size)) })
+    i += 85 + Number(size)
+  }
+  return calls
+}
+function joinMultiSend(calls: Inner[]): Uint8Array {
+  const n = calls.reduce((sum, c) => sum + 85 + c.data.length, 0), d = new Uint8Array(68 + Math.ceil(n / 32) * 32)
+  d.set(MULTISEND); d[35] = 32; d.set(word(BigInt(n)), 36)
+  let i = 68
+  for (const c of calls) {
+    d[i] = c.op; d.set(c.to, i + 1); d.set(word(c.value), i + 21); d.set(word(BigInt(c.data.length)), i + 53); d.set(c.data, i + 85)
+    i += 85 + c.data.length
+  }
+  return d
+}
+
+/** One distinct payload. `data` has zeros where the Safe's own address goes, at each offset in `at`. */
+type Payload = { self: boolean; to: Uint8Array; value: bigint; op: 0 | 1; data: Uint8Array; at: number[] }
+function putPayload(w: Writer, p: Payload, calls?: Inner[]) {
+  w.u8(p.op | (p.self ? 2 : 0) | (calls ? 4 : 0))
+  if (!p.self) w.bytes(p.to)
+  w.num(p.value)
+  if (calls) { w.int(calls.length); for (const c of calls) { w.u8(c.op); w.bytes(c.to); w.num(c.value); putData(w, c.data) } }
+  else putData(w, p.data)
+  w.int(p.at.length)
+  p.at.forEach((o, i) => w.int(o - (i ? p.at[i - 1] : 0)))
+}
+function getPayload(r: Reader, room: Room): Payload {
+  const flags = r.u8()
+  if (flags > 7) throw new Error('Bad payload')
+  const self = !!(flags & 2), to = self ? new Uint8Array() : r.take(20), value = r.num()
+  let data: Uint8Array
+  if (flags & 4) {
+    const calls: Inner[] = []
+    for (let n = r.int(); n > 0; n--) {
+      const op = r.u8()
+      if (op > 1) throw new Error('Bad operation')
+      calls.push({ op, to: r.take(20), value: r.num(), data: getData(r, room) })
+    }
+    spend(room, 100 + 85 * calls.length)
+    data = joinMultiSend(calls)
+  } else data = getData(r, room)
+  const at: number[] = []
+  for (let n = r.int(), o = 0; n > 0; n--) {
+    if ((o += r.int()) > data.length - 20) throw new Error('Bad payload')
+    at.push(o)
+  }
+  return { self, to, value, op: (flags & 1) as 0 | 1, data, at }
+}
+/** The shortest way these bytes go in a link, kept only if reading it gives back exactly them. */
+function payloadBytes(p: Payload): Uint8Array {
+  const calls = splitMultiSend(p.data)
+  for (const form of calls ? [calls, undefined] : [undefined]) {
+    const w = writer()
+    putPayload(w, p, form)
+    const bytes = w.done(), r = reader(bytes)
+    try { if (sameBytes(getPayload(r, { left: MAX_DATA }).data, p.data) && r.end()) return bytes } catch { /* The plain form follows. */ }
+  }
+  throw new Error("This calldata is too long for a link")
 }
 
 export async function encodeBatch(b: Batch): Promise<string> {
-  const p: Packed['p'] = [], keys: string[] = []
-  const t = b.txs.map(tx => {
-    const s = tx.safe.slice(2)
-    const row: [string, string, string, number] = [same(tx.to, tx.safe) ? 'self' : tx.to, tx.value, withSelf(tx.data, s), tx.operation]
-    const k = JSON.stringify(row)
-    let i = keys.indexOf(k)
-    if (i < 0) i = keys.push(k) - 1, p.push(row)
-    return [tx.chainId, tx.safe, tx.nonce, i] as [number, string, number, number]
+  const w = writer(), payloads: Uint8Array[] = [], keys: string[] = []
+  w.u8(3); w.u8(SIGNINGS.indexOf(signingOf(b)))
+  w.text(b.title); w.int(b.created)
+  const labels = Object.entries(b.labels)
+  w.int(labels.length)
+  for (const [a, name] of labels) {
+    if (!isAddress(a, { strict: false })) throw new Error('Bad label')
+    w.bytes(hexToBytes(a)); w.text(name)
+  }
+  w.text(b.src == null ? '' : JSON.stringify(b.src))
+  const rows = b.txs.map(tx => {
+    const safe = hexToBytes(tx.safe), data = hexToBytes(tx.data), at: number[] = []
+    // The Safe's own address, wherever it is in the calldata, stays out of the payload: every Safe shares one.
+    scan: for (let i = 0; i + 20 <= data.length; i++) {
+      for (let k = 0; k < 20; k++) if (data[i + k] !== safe[k]) continue scan
+      at.push(i); data.fill(0, i, i + 20); i += 19
+    }
+    const p: Payload = { self: same(tx.to, tx.safe), to: hexToBytes(tx.to), value: BigInt(tx.value), op: tx.operation, data, at }
+    const key = [p.self ? 'self' : tx.to.toLowerCase(), p.value, p.op, bytesToHex(data), at].join(' ')
+    let i = keys.indexOf(key)
+    if (i < 0) i = keys.push(key) - 1, payloads.push(payloadBytes(p))
+    return { tx, safe, i }
   })
-  const head = b.signing ? { v: 2 as const, m: b.signing } : { v: 1 as const }
-  return pack(JSON.stringify({ ...head, title: b.title, created: b.created, labels: b.labels, src: b.src, p, t } satisfies Packed))
+  w.int(payloads.length); payloads.forEach(w.bytes)
+  w.int(rows.length)
+  for (const { tx, safe, i } of rows) { w.int(tx.chainId); w.bytes(safe); w.int(tx.nonce); w.int(i) }
+  return deflate(w.done())
+}
+
+function readBatch(bytes: Uint8Array): Batch {
+  const r = reader(bytes)
+  r.u8()
+  // Unknown modes fail closed: never fall back to the Safe service for a batch meant to stay off it.
+  const mode = SIGNINGS[r.u8()]
+  if (!mode) throw new Error('Unsupported signing mode')
+  const title = r.text(), created = r.int(), labels: Record<string, string> = {}
+  for (let n = r.int(); n > 0; n--) { const a = bytesToHex(r.take(20)); labels[a] = r.text() }
+  const src = r.text(), payloads: Payload[] = [], txs: Tx[] = []
+  const room = { left: MAX_DATA }, rebuilt = { left: MAX_DATA }
+  for (let n = r.int(); n > 0; n--) payloads.push(getPayload(r, room))
+  for (let n = r.int(); n > 0; n--) {
+    const chainId = r.int(), own = r.take(20), nonce = r.int(), p = payloads[r.int()]
+    if (!p) throw new Error('Bad payload')
+    spend(rebuilt, p.data.length)
+    const safe = getAddress(bytesToHex(own)), data = p.data.slice()
+    for (const o of p.at) data.set(own, o)
+    txs.push({ chainId, safe, nonce, to: p.self ? safe : getAddress(bytesToHex(p.to)), value: p.value.toString(), data: bytesToHex(data), operation: p.op })
+  }
+  if (!r.end()) throw new Error('Not a Safe Sync link')
+  return { title, created, labels, src: src ? JSON.parse(src) : null, txs, ...(mode === 'service' ? {} : { signing: mode }) }
 }
 
 export async function decodeBatch(s: string): Promise<Batch> {
-  const j: Packed = JSON.parse(await unpack(s))
+  const bytes = await inflate(s)
+  if (bytes[0] === 3) return readBatch(bytes)
+  if (bytes[0] !== 0x7b) throw new Error('Unsupported batch version') // versions 1 and 2 are JSON: {
+  const j: Packed = JSON.parse(new TextDecoder().decode(bytes))
   if (j.v !== 1 && j.v !== 2) throw new Error('Unsupported batch version')
   // Unknown modes fail closed: never fall back to the Safe service for a batch meant to stay off it.
   if (j.v === 2 && j.m !== 'link' && j.m !== 'onchain') throw new Error('Unsupported signing mode')

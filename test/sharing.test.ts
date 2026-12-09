@@ -3,6 +3,7 @@
 // functions; on-chain approvals are read from the Safe; executions count only on the Safe's own event. The mock Safe
 // service logs every request, and none may arrive. The batch-format tests don't need anvil; the rest do.
 import { afterAll, beforeAll, expect, test } from 'bun:test'
+import { deflateRawSync, inflateRawSync } from 'node:zlib'
 import { concat, createWalletClient, encodeFunctionData, http, keccak256, pad, publicActions, toHex, type Address, type Hex } from 'viem'
 import {
   batchId, batchKey, client, config, decodeBatch, encodeBatch, execData, executedAt, executionOutcome, MAX_LINK, normalizeSig, pack, packSigs, parseActions, prepareTarget, readSafe,
@@ -10,7 +11,7 @@ import {
 } from '../src/safe'
 import * as svc from '../src/service'
 import {
-  approvals, approveData, approvedSig, BUNDLE, encodeSigs, fileText, findSigned, keepOwners, MAX_ITEMS, MAX_MATCH, MAX_SIGS, mergeSigs, rawSignatureText, readFile, signaturesFor,
+  approvals, approveData, approvedSig, BUNDLE, encodeSigs, fileText, findSigned, keepOwners, MAX_FILE, MAX_ITEMS, MAX_MATCH, MAX_SIGS, mergeSigs, rawSignatureText, readFile, signaturesFor,
   type Held, type Merge, type Proof,
 } from '../src/sharing'
 import { ACCOUNTS, SIMPLE_CHAIN_IDS, startSandbox, type Sandbox } from './sandbox'
@@ -19,30 +20,57 @@ type Account = (typeof ACCOUNTS)[number]
 const [A0, A1, , , A4, OUTSIDER, EXECUTOR] = ACCOUNTS // A0 and A1 own the simple sandbox's Safe; A4 joins it on one chain
 const SAFE = '0x6d447e544D01a59cb0774763bf15526574CffFeD' as Address
 const tx = (chainId: number, nonce = 0): Tx => ({ chainId, safe: SAFE, nonce, to: SAFE, value: '0', data: '0x', operation: 0 })
-const base: Batch = { title: 'T', created: 1, txs: [tx(1), tx(10)], labels: {}, src: null }
+// As the app makes one: a title, the time, and the little of the draft its transactions don't say.
+const base: Batch = { title: 'Transactions on 2 Safes', created: 1_797_000_000_000, txs: [tx(1), tx(10)], labels: {}, src: { mode: 'replicate' } }
+/** A link's bytes, and bytes as a link: what a link holds, and how a damaged one is refused. */
+const linkBytes = (s: string) => new Uint8Array(inflateRawSync(Buffer.from(s, 'base64url')))
+const asLink = (b: Uint8Array) => deflateRawSync(b).toString('base64url')
+/** The link versions 1 and 2 made: compressed JSON, each distinct payload once, the Safe's own address as {self}. Links like it are still out there. */
+function earlier(b: Batch): Promise<string> {
+  const p: [string, string, string, number][] = [], keys: string[] = []
+  const t = b.txs.map(x => {
+    const payload: [string, string, string, number] = [x.to === x.safe ? 'self' : x.to, x.value, x.data.replaceAll(x.safe.slice(2).toLowerCase(), '{self}'), x.operation], key = JSON.stringify(payload)
+    if (!keys.includes(key)) { keys.push(key); p.push(payload) }
+    return [x.chainId, x.safe, x.nonce, keys.indexOf(key)]
+  })
+  return pack(JSON.stringify({ v: b.signing ? 2 : 1, ...(b.signing ? { m: b.signing } : {}), title: b.title, created: b.created, labels: b.labels, src: b.src, p, t }))
+}
 
-test('an ordinary link keeps its version 1 format and fingerprint; a link or on-chain batch carries its mode in a version 2 header', async () => {
+test('a link is packed bytes with its signing mode in its header; the JSON links of versions 1 and 2 still open, as the same batch with the same fingerprint', async () => {
   const plain = await encodeBatch(base)
-  expect(JSON.parse(await unpack(plain))).toMatchObject({ v: 1 })
-  expect(JSON.parse(await unpack(plain)).m).toBeUndefined()
+  expect([...linkBytes(plain).slice(0, 2)]).toEqual([3, 0]) // version 3, the Safe service
+  expect(await decodeBatch(plain)).toEqual(base)
   expect('signing' in (await decodeBatch(plain))).toBe(false)
   // The fingerprint an ordinary link has always had.
   expect(batchId(base)).toBe(keccak256(toHex(base.txs.map(safeTxHash).join(''))).slice(2, 10).replace(/(.{4})/, '$1-'))
   const ids = [batchId(base)]
-  for (const signing of ['link', 'onchain'] as const) {
+  for (const [m, signing] of [[1, 'link'], [2, 'onchain']] as const) {
     const b = { ...base, signing }, s = await encodeBatch(b)
-    // Version 2: a version that only reads version 1 refuses it rather than treat it as an ordinary link.
-    expect(JSON.parse(await unpack(s))).toMatchObject({ v: 2, m: signing })
+    expect([...linkBytes(s).slice(0, 2)]).toEqual([3, m])
     expect(await decodeBatch(s)).toEqual(b)
     ids.push(batchId(b))
   }
   expect(new Set(ids).size).toBe(3) // the same transactions collected another way are another batch
-  // Unknown modes and versions fail closed.
+  // A link made before version 3 opens as the batch it always was, and is far longer for what it says.
+  for (const b of [base, { ...base, signing: 'link' as const }, { ...base, signing: 'onchain' as const }]) {
+    const old = await earlier(b), back = await decodeBatch(old)
+    expect(JSON.parse(await unpack(old)).v).toBe(b.signing ? 2 : 1)
+    expect(back).toEqual(b)
+    expect(batchId(back)).toBe(batchId(b))
+    expect((await encodeBatch(b)).length).toBeLessThan(old.length)
+  }
+  // Unknown modes and versions fail closed: never the Safe service for a batch meant to stay off it.
   const crafted = (head: object) => pack(JSON.stringify({ ...head, title: '', created: 0, labels: {}, src: null, p: [], t: [] }))
   await expect(decodeBatch(await crafted({ v: 2, m: 'service' }))).rejects.toThrow('Unsupported signing mode')
   await expect(decodeBatch(await crafted({ v: 2, m: 'telepathy' }))).rejects.toThrow('Unsupported signing mode')
   await expect(decodeBatch(await crafted({ v: 2 }))).rejects.toThrow('Unsupported signing mode')
   await expect(decodeBatch(await crafted({ v: 3, m: 'link' }))).rejects.toThrow('Unsupported batch version')
+  const bytes = linkBytes(plain), with1 = (at: number, v: number) => { const c = bytes.slice(); c[at] = v; return asLink(c) }
+  await expect(decodeBatch(with1(0, 4))).rejects.toThrow('Unsupported batch version')
+  await expect(decodeBatch(with1(1, 3))).rejects.toThrow('Unsupported signing mode')
+  // Cut short or run on by a byte, it isn't read as whatever part of it was whole.
+  await expect(decodeBatch(asLink(bytes.slice(0, -1)))).rejects.toThrow('Cut off')
+  await expect(decodeBatch(asLink(new Uint8Array([...bytes, 0])))).rejects.toThrow('Not a Safe Sync link')
 })
 
 test('what a link or a paste may hold is bounded', async () => {
@@ -92,13 +120,20 @@ test('the same batch and signatures make the same link in any order; a signer wh
   // A signed link in the earlier format (compressed JSON) still reads.
   expect(await signaturesFor(b, { sigs: await pack(JSON.stringify({ k: batchKey(b), s: [all[0]] })) })).toEqual([all[0]])
 
-  // A batch file: the header line, then the signed link; anything else, or cut short, is refused.
-  const url = `https://app.example/#${await encodeBatch(b)}.${one}`, [batch, sigs] = url.split('#')[1].split('.')
+  // A batch file is a link too long to paste: the file Safe Sync saves, or any text holding the one link.
+  const url = `https://app.example/#${await encodeBatch(b)}.${one}`, [batch, sigs] = url.split('#')[1].split('.'), unsigned = url.slice(0, url.lastIndexOf('.'))
   expect(readFile(fileText(url))).toEqual({ batch, sigs })
-  expect(readFile(fileText(url.split('.').slice(0, -1).join('.').replace(/\.$/, '')))).toEqual({ batch: url.split('#')[1].split('.')[0], sigs: undefined })
-  expect(() => readFile(url)).toThrow('Not a Safe Sync batch file')
-  expect(() => readFile(`${fileText(url)}more\n`)).toThrow('cut off or damaged')
-  expect(() => readFile('Safe Sync signed batch v1\n')).toThrow('cut off or damaged')
+  expect(readFile(fileText(unsigned))).toEqual({ batch })
+  expect(readFile(url)).toEqual({ batch, sigs })
+  expect(readFile(`Here it is, sign when you can:\r\n\r\n<${url}>\r\n\r\nthanks`)).toEqual({ batch, sigs })
+  expect(readFile(`#${batch}`)).toEqual({ batch })
+  // No link, more than one, cut short or far too large: refused, saying which.
+  expect(() => readFile('Safe Sync signed batch v1\n')).toThrow('No Safe Sync link in that file')
+  expect(() => readFile('{"version":"1.0","chainId":"1","transactions":[]}')).toThrow('No Safe Sync link in that file')
+  expect(() => readFile(`${url}\n${unsigned}`)).toThrow('more than one Safe Sync link')
+  expect(() => readFile(`${unsigned}.`)).toThrow('cut off or damaged')
+  expect(() => readFile(`${url}.more`)).toThrow('cut off or damaged')
+  expect(() => readFile('x'.repeat(MAX_FILE + 1))).toThrow('too large')
   await expect(signaturesFor(b, readFile(fileText(url.slice(0, -40))))).rejects.toThrow('not readable')
 })
 
