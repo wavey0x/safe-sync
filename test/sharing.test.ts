@@ -271,7 +271,12 @@ test('text that only looks like a raw signature is refused, saying where; nothin
     expect(await signaturesFor(rawBatch, items[0])).toEqual([])
   }
   const unrelated = await encodeBatch({ ...rawBatch, txs: [tx(1, 9)] })
-  await expect(signaturesFor(rawBatch, findSigned(`https://app.example/#${unrelated}`)[0])).rejects.toThrow('different batch')
+  await expect(signaturesFor(rawBatch, findSigned(`https://app.example/#${unrelated}`)[0])).rejects.toThrow(/^That link is for a different batch \([0-9a-f]{4}-[0-9a-f]{4}\)$/)
+  // Another transaction for a Safe and nonce this batch uses (a replacement) is named as that.
+  const replacement = await encodeBatch({ ...rawBatch, txs: [{ ...tx(1, 1), data: '0x01' }] })
+  await expect(signaturesFor(rawBatch, findSigned(`https://app.example/#${replacement}`)[0])).rejects.toThrow(/different batch \([0-9a-f]{4}-[0-9a-f]{4}\): another transaction at nonce 1$/)
+  const replacements = await encodeBatch({ ...rawBatch, txs: [{ ...tx(1), data: '0x01' }, { ...tx(1, 1), data: '0x01' }] })
+  await expect(signaturesFor(rawBatch, findSigned(`https://app.example/#${replacements}`)[0])).rejects.toThrow('other transactions at the same nonces')
   await expect(signaturesFor(rawBatch, findSigned(`https://app.example/#${batch.slice(0, -20)}`)[0])).rejects.toThrow('not a valid batch')
   // A link and raw signatures together: each its own item.
   expect(findSigned(`https://app.example/#${batch}\n${s}`)).toEqual([{ batch }, { raw: [{ sig: s, line: 2 }] }])

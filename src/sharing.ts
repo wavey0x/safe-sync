@@ -2,7 +2,7 @@
 //   link:    each signer's EIP-712 signature travels after the link's #, and anyone merges the links they get.
 //   onchain: each owner calls approveHash on the Safe, and the Safe's own approvedHashes is the count.
 import { bytesToHex, concat, encodeFunctionData, hexToBytes, pad, parseAbi, type Address, type Hex } from 'viem'
-import { base64url, batchKey, client, decodeBatch, MAX_LINK, safeTxHash, sigOwner, unpack, type Batch } from './safe'
+import { base64url, batchId, batchKey, client, decodeBatch, MAX_LINK, safeTxHash, sigOwner, unpack, type Batch } from './safe'
 
 // ---------------------------------------------------------------- signatures in links
 
@@ -249,6 +249,17 @@ async function bindRaw(b: Batch, raw: readonly RawSig[], owners?: readonly (read
  * anything unreadable. `owners`, each row's as last read (undefined: not read), match raw signatures without their
  * safeTxHash; links and hash-tagged lines don't need them, and their signatures wait for the owner check in mergeSigs.
  */
+/**
+ * Why a link's batch isn't this one, with its fingerprint to compare. Said outright when it holds another transaction
+ * for a Safe and nonce this batch uses (a replacement): only one of the two can execute, and their signatures don't mix.
+ */
+function differs(b: Batch, other: Batch): string {
+  const slot = (t: Batch['txs'][number]) => `${t.chainId}:${t.safe.toLowerCase()}:${t.nonce}`
+  const mine = new Map(b.txs.map(t => [slot(t), safeTxHash(t)]))
+  const nonces = [...new Set(other.txs.filter(t => mine.has(slot(t)) && mine.get(slot(t)) !== safeTxHash(t)).map(t => t.nonce))]
+  const what = nonces.length === 1 ? `: another transaction at nonce ${nonces[0]}` : nonces.length ? ': other transactions at the same nonces' : ''
+  return `That link is for a different batch (${batchId(other)})${what}`
+}
 export async function signaturesFor(b: Batch, item: SignedItem, owners?: readonly (readonly Address[] | undefined)[]): Promise<[number, Hex][]> {
   if (b.signing !== 'link') throw new Error('Only a batch that shares signatures by link takes them from links')
   if (item.raw !== undefined) {
@@ -258,7 +269,7 @@ export async function signaturesFor(b: Batch, item: SignedItem, owners?: readonl
   if (item.batch !== undefined) {
     const other = await decodeBatch(item.batch).catch(() => { throw new Error('That link is not a valid batch, or it was cut off') })
     if (other.signing !== b.signing) throw new Error('That link collects approvals another way')
-    if (batchKey(other) !== batchKey(b)) throw new Error('That link is for a different batch')
+    if (batchKey(other) !== batchKey(b)) throw new Error(differs(b, other))
   }
   if (item.sigs === undefined) return [] // a batch file not signed yet
   const s = await decodeSigs(item.sigs).catch(() => { throw new Error('Those signatures are not readable: was the link cut off?') })

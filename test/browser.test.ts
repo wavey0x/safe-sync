@@ -163,7 +163,7 @@ test.skipIf(!enabled)('signatures by link: composed without the service, signed 
     // Opening a link shows its count without narrating the initial import.
     expect(await p.js("return document.querySelector('.merge-note')?.textContent ?? ''")).toBe('')
     await pasteIntoBatch(p, `Signed: ${then}`)
-    await p.until(`/Added 3 signatures/.test(document.body.innerText) && !/1\\/2/.test(document.body.innerText)`, 'the pasted signatures')
+    await p.until(`/3 signatures added/.test(document.body.innerText) && !/1\\/2/.test(document.body.innerText)`, 'the pasted signatures')
     // The same link again adds nothing.
     await pasteIntoBatch(p, then)
     await p.until(`/Already included/.test(document.body.innerText)`, 'nothing added twice')
@@ -266,10 +266,23 @@ test.skipIf(!enabled)('an ordinary link with the same transactions as a link bat
   const signedHere = await chrome.page()
   const asLink = `${app}#${await encodeBatch({ title: 'T', created: Date.now(), txs: [tx], labels: {}, src: null, signing: 'link' })}`
   await signedHere.go(asLink)
+  // A link batch is two steps for its signer, said before a wallet is connected, with the card inviting one.
+  await signedHere.until(`document.querySelector('.card .wallet.in-card button')?.textContent.trim() === 'Connect wallet'`, 'the card inviting a wallet')
+  expect(await signedHere.js(`return [...document.querySelectorAll('.card .step-n')].map(e => e.textContent + ' ' + e.classList[1])`)).toEqual(['1 now', '2 todo'])
+  expect(await signedHere.js(`return document.querySelector('button[aria-label="Copy link"]').classList.contains('primary')`)).toBe(false)
   await connect(signedHere, A0)
   await signedHere.click('Sign 1')
   await signedHere.until(`/Signed all 1/.test(document.body.innerText)`, 'a link signature')
+  // Signed, the signature is nowhere but here: sharing the link is the step that stands out, and it is still owed when
+  // the link is opened again. Copying the link is what settles it.
+  const owed = `document.querySelector('.share-step.now') && document.querySelector('button[aria-label="Copy link"]').classList.contains('primary')`
+  await signedHere.until(owed, 'the link still to share')
+  expect(await signedHere.js(`return [...document.querySelectorAll('.card .step-n')].map(e => e.textContent + ' ' + e.classList[1])`)).toEqual(['✓ done', '2 now'])
+  await signedHere.go(asLink)
+  await connect(signedHere, A0)
+  await signedHere.until(owed, 'the link still to share on coming back')
   await signedHere.click('Copy link')
+  await signedHere.until(`document.querySelector('.share-step.done') && !document.querySelector('button[aria-label="Copy link"]').classList.contains('primary')`, 'the link shared')
   const signed = await signedHere.copied()
   expect(sb.service.requests).toEqual([])
   const ordinary: Batch = { title: 'T', created: Date.now(), txs: [tx], labels: {}, src: null }, plain = await encodeBatch(ordinary)
@@ -784,12 +797,12 @@ test.skipIf(!enabled)('equal participants: each address bar holds every signatur
   await bob.go(link)
   await sign(bob, A1, 2)
   const bobLink = await copyLinkOf(bob)
-  await addLinks(bob, aliceLink, 'Added 2 signatures')
+  await addLinks(bob, aliceLink, '2 signatures added')
   await addLinks(bob, aliceLink, 'Already included')
-  await addLinks(bob, `Here: ${withCarol}`, 'Added 1 signature')
+  await addLinks(bob, `Here: ${withCarol}`, '1 signature added')
   const all = await copyLinkOf(bob)
   // Alice adds Bob's own link in her stale page: the same signatures, in another order, make the same link; her other tab follows.
-  await addLinks(alice, bobLink, 'Added 2 signatures')
+  await addLinks(alice, bobLink, '2 signatures added')
   expect(await here(alice)).toBe(all)
   await tab.until(`location.href === ${JSON.stringify(all)}`, 'the other tab with every signature')
   // A link cut short is refused, and nothing held is lost.
@@ -841,7 +854,8 @@ test.skipIf(!enabled)('paste waits for owner reads without blocking a peer link 
     await pasteIntoBatch(p, raw)
     await p.until(`document.querySelector('.merge-note')?.textContent.includes('Checking Safe owners')`, 'waiting for Safe owners')
     // What's taken in closes the field behind it; what isn't stays, to be put right.
-    await addLinks(p, peerLink, 'Added 1 signature')
+    await addLinks(p, peerLink, '1 signature added')
+    expect(await p.js("return [...document.querySelectorAll('.merge-note')].map(e => e.className + ': ' + e.textContent)")).toEqual(['merge-note good: ✓ 1 signature added'])
     await p.until(`!document.querySelector('${field}')`, 'the field closed once its link was added')
     await pasteIntoBatch(p, 'bad input')
     await p.until("document.querySelector('.merge-note.bad')", 'invalid paste feedback')
@@ -857,6 +871,17 @@ test.skipIf(!enabled)('paste waits for owner reads without blocking a peer link 
     await p.js(`const el = document.querySelector('${field}'); el.value = ${JSON.stringify(peerLink)};
       el.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: el.value, bubbles: true }))`)
     await p.until(`!document.querySelector('${field}') && document.querySelector('.merge-note')?.textContent === 'Already included'`, 'a phone keyboard clipboard insertion')
+    // Another transaction at this Safe's nonce (a replacement) is another batch. Its link is refused, naming the nonce;
+    // an owner's bare signature for it, which says nothing of what it signs, is refused as no owner's for this batch.
+    // Neither adds anything.
+    const replacement: Batch = { ...batch, txs: [await noop(TWO, A1.address)] }
+    await pasteIntoBatch(p, `${app}#${await encodeBatch(replacement)}`)
+    await p.until(`document.querySelector('.merge-note.bad')?.textContent.includes('different batch') && document.querySelector('.merge-note.bad').textContent.endsWith('another transaction at nonce ${tx.nonce}')`, 'the replacement link refused')
+    await pasteIntoBatch(p, await A0.sign({ hash: safeTxHash(replacement.txs[0]) }))
+    await p.until(`document.querySelector('.merge-note.bad')?.textContent.includes("not a current owner's signature for this batch. Check which batch it's for")`, 'the replacement signature refused')
+    expect(await p.js("return !!document.querySelector('.merge-note.good') || !document.querySelector('.signature-count').textContent.includes('2 of 2')")).toBe(false)
+    await p.js(`document.querySelector('button[aria-label="Add signatures"]').click()`)
+    await p.until(`!document.querySelector('${field}')`, 'the field closed')
     // No button to read the Safes again: each row has its own, and coming back to the tab after a while reads them all.
     expect(await p.js(`return [...document.querySelectorAll('.signature-panel button')].map(b => b.getAttribute('aria-label'))`)).toEqual(['Add signatures', 'Copy link', 'Copy signatures'])
     // The manual clipboard fallback stays alongside its own explanation and can be dismissed.
@@ -939,7 +964,7 @@ test.skipIf(!enabled)('a batch too long to paste travels as a file: saved from i
   await dropFile(stale, 'unsigned.txt', fileText(url))
   await opened(stale, '0 of 2')
   await dropFile(stale, signedFile.name, signedFile.text)
-  await stale.until(`document.querySelector('.merge-note')?.innerText.includes('Added 1 signature')`, 'the dropped signature added')
+  await stale.until(`document.querySelector('.merge-note')?.innerText.includes('1 signature added')`, 'the dropped signature added')
   await counts(stale, ['1/2'])
   await addLinks(stale, raw, 'Already included')
   // A file that isn't a batch says so where the batch is, and leaves it open.

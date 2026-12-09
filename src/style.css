@@ -303,12 +303,24 @@ tr.details td { background: var(--bg); cursor: auto; }
 /* The card's tools are icons; each one's name is its tooltip */
 .tool { padding: 8px 10px; } .tool.ghost { padding: 6px; } .tool.on { color: var(--fg); background: var(--chip); }
 .tool.on .share-icon { transform: rotate(45deg); } .tool .share-icon { transition: transform .15s; }
+/* A link batch's two steps for a signer (sign, share the link): each one's number, a check once it's done */
+.step-n { flex: none; width: 22px; height: 22px; border-radius: 50%; display: inline-grid; place-items: center; font-size: 12px; font-weight: 600; line-height: 1;
+  border: 1.5px solid var(--line); color: var(--muted); }
+.step-n.now { border-color: var(--accent); color: var(--accent); }
+.step-n.done { border-color: var(--good); background: var(--good); color: var(--accent-fg); }
+.step-label { font-weight: 600; }
+.share-step { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-width: 0; }
+/* The step that's owed stands out as a band: a signature made here is nowhere else until its link is sent */
+.signature-tools.step-now { margin: -6px -10px; padding: 6px 10px; border-radius: 10px; background: var(--active); }
+.share-step.todo .step-label { color: var(--muted); font-weight: 500; }
+.row > .wallet.in-card .menu { left: auto; right: 0; }
 .signature-input { display: flex; align-items: center; gap: 8px; padding: 0 8px 0 11px; background: var(--bg); border: 1px solid var(--line); border-radius: 7px; color: var(--muted); }
 .signature-input:focus-within { border-color: var(--accent); }
 .signature-input textarea { min-width: 0; flex: 1; height: 38px; padding: 8px 0; margin: 0; border: 0; background: transparent; resize: none; font: inherit; white-space: pre; overflow: hidden; }
 .signature-input textarea:focus { outline: none; }
 .signature-input .submit-sigs { padding: 5px; }
-.sync-status { color: var(--muted); }
+.sync-status { color: var(--muted); display: flex; flex-wrap: wrap; gap: 2px 10px; }
+.merge-note.good { font-weight: 600; }
 .sync-status:empty { display: none; }
 @media (max-width: 480px) { .signature-tools { gap: 5px; } .signature-copy button { padding: 7px 8px; } }
 @media (pointer: coarse) {
