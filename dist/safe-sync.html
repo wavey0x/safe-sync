@@ -255,6 +255,9 @@ td > .mono, td > .chip { white-space: nowrap; }
 td.ico-cell { width: 28px; padding-right: 0; }
 tr.done > td:not(.ico-cell) { opacity: .55; } /* executed: out of the way of what's left */
 td.grow-cell { width: 100%; }
+/* A Safe and the nonce its transaction is signed for: side by side, the nonce beneath on a narrow screen */
+.safe-cell { display: inline-flex; align-items: baseline; gap: 0 12px; white-space: nowrap; }
+@media (max-width: 560px) { .safe-cell { flex-direction: column; } .safe-cell .nonce { font-size: 11.5px; } }
 .list td { vertical-align: middle; }
 tr.click { cursor: pointer; } tr.click:hover td { background: color-mix(in srgb, var(--accent) 5%, transparent); }
 tr.active td { background: var(--active); }
@@ -660,7 +663,7 @@ ${e}
     <div class="scroll"><table class="list"><tbody>${l.rows.map((n)=>{let o=dr(n),s=tm(n.tx,n.proposed?n.hash:void 0,r),a=fi(n)&&n!==l.current,i=!a&&n.others.some((f)=>!f.isExecuted)&&lo(n),c=`Another transaction is queued at nonce ${n.tx.nonce}`,u=()=>{n.open=!n.open,T()};return b`<tr class=${`click ${n===l.current?"active":""} ${o.kind==="executed"?"done":""}`} @click=${u}>
         <td class="ico-cell">${eE(n,o)}</td>
         <td>${ui(n.tx.chainId)}</td>
-        <td>${T5(n.tx.chainId,n.tx.safe,e.labels,r)}</td>
+        <td><span class="safe-cell">${T5(n.tx.chainId,n.tx.safe,e.labels,r)}<span class="muted mono nonce" data-tip="The Safe nonce this transaction is signed for">nonce ${n.tx.nonce}</span></span></td>
         <td class="grow-cell">
           ${a&&o.kind!=="unknown"?E:n===l.current&&n.phase?b`<i class="small">${n.phase}…</i>`:o.kind==="collecting"?nE(n,o):o.kind==="ready"?oE(n,o):o.kind==="executed"?E:n.execHash?b`<i class="small muted">${o.text}</i>`:b`<span class=${tE[o.kind]} data-tip=${o.detail??E}>${o.text}</span>`}
           ${i?b`<span class="small warn aside" role="img" aria-label=${c} data-tip=${c}>⚠</span>`:E}

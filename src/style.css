@@ -247,6 +247,9 @@ td > .mono, td > .chip { white-space: nowrap; }
 td.ico-cell { width: 28px; padding-right: 0; }
 tr.done > td:not(.ico-cell) { opacity: .55; } /* executed: out of the way of what's left */
 td.grow-cell { width: 100%; }
+/* A Safe and the nonce its transaction is signed for: side by side, the nonce beneath on a narrow screen */
+.safe-cell { display: inline-flex; align-items: baseline; gap: 0 12px; white-space: nowrap; }
+@media (max-width: 560px) { .safe-cell { flex-direction: column; } .safe-cell .nonce { font-size: 11.5px; } }
 .list td { vertical-align: middle; }
 tr.click { cursor: pointer; } tr.click:hover td { background: color-mix(in srgb, var(--accent) 5%, transparent); }
 tr.active td { background: var(--active); }

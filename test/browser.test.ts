@@ -125,6 +125,8 @@ test.skipIf(!enabled)('signatures by link: composed without the service, signed 
     expect(await p.js(`return !!document.querySelector('.signature-input') || !!document.querySelector('button[aria-label="Save as file"]')`)).toBe(false)
     expect(await p.text()).not.toContain('Save signed batch')
     expect(await p.js("return document.querySelector('.signature-count')?.textContent.includes('0 signatures')")).toBe(true)
+    // Each Safe's row says the nonce its transaction is signed for, without opening it.
+    expect(await p.js(`return [...document.querySelectorAll('table.list tbody tr:not(.details) .nonce')].map(e => e.textContent.trim())`)).toEqual(batch.txs.map(tx => `nonce ${tx.nonce}`))
     await connect(p, a)
     const entries = await p.js('return history.length')
     await p.click('Sign 3')

@@ -2395,7 +2395,7 @@ function batchView() {
       return html`<tr class=${`click ${r === S.current ? 'active' : ''} ${st.kind === 'executed' ? 'done' : ''}`} @click=${toggle}>
         <td class="ico-cell">${icon(r, st)}</td>
         <td>${chainChip(r.tx.chainId)}</td>
-        <td>${safeAddr(r.tx.chainId, r.tx.safe, b.labels, app)}</td>
+        <td><span class="safe-cell">${safeAddr(r.tx.chainId, r.tx.safe, b.labels, app)}<span class="muted mono nonce" data-tip="The Safe nonce this transaction is signed for">nonce ${r.tx.nonce}</span></span></td>
         <td class="grow-cell">
           ${reading && st.kind !== 'unknown' ? nothing : r === S.current && r.phase ? html`<i class="small">${r.phase}…</i>` : st.kind === 'collecting' ? sigCount(r, st) : st.kind === 'ready' ? readyCell(r, st)
           : st.kind === 'executed' ? nothing : r.execHash ? html`<i class="small muted">${st.text}</i>` : html`<span class=${KIND_CLASS[st.kind]} data-tip=${st.detail ?? nothing}>${st.text}</span>`}
