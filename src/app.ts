@@ -594,12 +594,16 @@ function linkDraft(d: Draft) {
   }
 }
 /** The draft to edit a batch from: what its link carries (an earlier link, the whole draft), the rest from its transactions. */
+/** A draft's Safes for these Safes on these chains: every other chain a Safe is found on is left out. */
+function onlyOn(on: { chainId: number; safe: string }[]) {
+  const safes = [...new Set(on.map(t => t.safe))], keys = new Set(on.map(keyOf))
+  const chains = [...new Set([...CHAINS.map(c => c.id), ...Object.keys(S.settings.rpc).map(Number)])]
+  return { safes, excluded: safes.flatMap(safe => chains.map(chainId => keyOf({ chainId, safe })).filter(k => !keys.has(k))) }
+}
 function draftOf(b: Batch): Draft {
   const src = (b.src && typeof b.src === 'object' ? b.src : {}) as Partial<Draft>
-  // The Safes are the ones the transactions are on, and every other chain a Safe is found on is left out.
-  const safes = [...new Set(b.txs.map(tx => tx.safe))], on = new Set(b.txs.map(keyOf))
-  const chains = [...new Set([...CHAINS.map(c => c.id), ...Object.keys(S.settings.rpc).map(Number)])]
-  const excluded = safes.flatMap(safe => chains.map(chainId => keyOf({ chainId, safe })).filter(k => !on.has(k)))
+  // The Safes are the ones the transactions are on.
+  const { safes, excluded } = onlyOn(b.txs)
   const d = asDraft({ ...src, safes: src.safes ?? safes, excluded: src.excluded ?? excluded, mode: src.mode ?? 'replicate' })
   d.signing = signingOf(b) // the link's header decides
   // A repeated transaction's calls are in the batch itself: the first Safe's, as the Transaction Builder JSON it takes.
@@ -1992,12 +1996,16 @@ function proposerAction() {
 }
 
 const STAGES = ['Safe', 'Action', 'Review']
-function stageBar(stage: Stage) {
+/**
+ * Where a batch being made is: Safe, Action, Review. Manage proposers is Action too (`proposers`): Safe leaves it with
+ * its Safes, and it has no Review, since each change is made from there.
+ */
+function stageBar(stage: Stage, proposers = false) {
   return html`<nav class="stages" aria-label="Steps">${STAGES.map((label, i) => {
     const n = (i + 1) as Stage
     return html`${i ? html`<span class=${`stage-line ${n <= stage ? 'done' : ''}`}></span>` : nothing}
       <button class=${`stage ${n === stage ? 'on' : n < stage ? 'done' : ''}`} aria-current=${n === stage ? 'step' : nothing}
-        ?disabled=${n > stage && !reachable(n)} @click=${() => n !== stage && goTo(n)}><span class="stage-n">${n}</span>${label}</button>`
+        ?disabled=${proposers ? n > stage : n > stage && !reachable(n)} @click=${() => n !== stage && (proposers ? leaveProposers(1) : goTo(n))}><span class="stage-n">${n}</span>${label}</button>`
   })}</nav>`
 }
 const footer = (back: Stage | 0, next: TemplateResult) =>
@@ -2016,20 +2024,39 @@ function safeStage() {
   </section>`
 }
 
-/** The proposers page: its Safes, their proposers, and its own link, with the changes in it, to send to an owner. */
+/**
+ * Manage proposers is Action for its Safes, on a page of its own. Leaving it for Safe, or for Action as another type,
+ * goes on with those Safes: opened from Action, the draft it came from; a link opened on its own becomes the draft,
+ * unless the draft is already for these Safes. Back to Action where it was opened from is the browser's Back.
+ */
+function leaveProposers(stage: 1 | 2, mode?: Draft['mode']) {
+  const lower = (s: string) => s.toLowerCase(), mine = new Set(S.d.safes.map(s => addressIn(s)).filter(Boolean).map(a => lower(a!)))
+  // Opened from Action, its Safes are always among the draft's (some of the draft's may be left out entirely).
+  const out = new Set(S.d.excluded.map(lower))
+  const same = S.pSafes.every(f => mine.has(lower(f.safe)) && !out.has(lower(keyOf(f))))
+  const changed = !same || (mode && mode !== S.d.mode)
+  if (!same) { S.d = asDraft({ ...onlyOn(S.pSafes), mode: S.d.mode, signing: S.d.signing }); S.found = []; S.lines = ''; S.sourceNote = '' }
+  if (mode) S.d.mode = mode
+  S.errors = []
+  if (changed) edited()
+  if (stage === 2 && same && history.state?.proposers) return history.back()
+  history.pushState({ stage }, '', location.pathname + location.search); route()
+}
+/**
+ * Manage proposers, as Action shows it (the steps say so too): the same two rows, then its Safes, their proposers, and
+ * its own link, with the changes in it, to send to an owner.
+ */
 function proposersView() {
-  // Back to the Safes it was opened from; a link opened on its own goes to a new batch.
-  const back = () => { if (history.state?.proposers) return history.back(); history.pushState({ stage: 1 }, '', location.pathname + location.search); route() }
   const tip = changes().add.length || S.pChanges.remove.length ? 'This page with these Safes and changes, for an owner to open' : 'This page with these Safes, for an owner to open'
   return html`<section class="card">
-    <div class="row"><h2 class="grow">Proposers</h2>
-      <button class="ghost" data-tip=${tip} @click=${() => copyProposersLink()}>${S.copied === 'yes' ? 'Copied ✓' : S.copied === 'failed' ? "Couldn't copy" : 'Copy link'}</button>
-    </div>
+    ${choicesView()}
     ${S.pErrors.length ? html`<div class="errors">${S.pErrors.map(e => html`<div>${e}</div>`)}</div>` : nothing}
     ${proposerSafes()}
     ${S.pSafes.length ? proposersEditor(pageRows()) : nothing}
     ${errorList()}
-    <div class="footer"><button class="ghost" @click=${back}>← Back</button><span class="grow"></span>${S.pSafes.length ? proposerAction() : nothing}</div>
+    <div class="footer"><button class="ghost" @click=${() => leaveProposers(1)}>← Back</button><span class="grow"></span>
+      <button class="ghost" data-tip=${tip} @click=${() => copyProposersLink()}>${S.copied === 'yes' ? 'Copied ✓' : S.copied === 'failed' ? "Couldn't copy" : 'Copy link'}</button>
+      ${S.pSafes.length ? proposerAction() : nothing}</div>
   </section>`
 }
 function copyProposersLink() {
@@ -2042,9 +2069,9 @@ function copyProposersLink() {
 // signing page, `status` beside the fingerprint (which covers it) with `signer` as its tooltip. None of it is a sentence
 // on the page.
 const SIGNING_TEXT: Record<Signing, { label: string; about: string; status: string; signer: string }> = {
-  service: { label: 'Safe service', status: '', signer: '',
+  service: { label: 'Safe API', status: '', signer: '',
     about: "Signers sign without gas. Signatures go to each chain's Safe Transaction Service, where Safe{Wallet} shows them too." },
-  link: { label: 'Share by link', status: 'Signatures by link',
+  link: { label: 'Private via URL', status: 'Signatures by link',
     about: 'Sign without gas and merge signatures by link. Signatures stay off the Safe service.',
     signer: 'Signatures travel in the link, not through the Safe service. A link with enough of them lets anyone execute.' },
   onchain: { label: 'Approve on-chain', status: 'Approvals on-chain · gas required',
@@ -2052,43 +2079,54 @@ const SIGNING_TEXT: Record<Signing, { label: string; about: string; status: stri
     signer: 'Each approval is public and costs gas. Safe Sync reads approvals directly from the Safe.' },
 }
 const NONCE_TIP = "Each Safe's on-chain nonce is used. Without the Safe service, what's queued isn't checked: agree on nonces with the other owners."
-/** Chosen once, at Action, before Review builds anything: Back from Review changes it, and Review builds again. */
-function signingChoice() {
+const PROPOSERS_TIP = 'Proposers live in the Safe API: an owner adds or removes one with a signature, no transaction'
+
+/**
+ * Action's two rows, three choices each, in line: what the batch does, and how its signatures are collected. Manage
+ * owners and Build transaction pick the editor shown beneath at once. Manage proposers is a page of its own for these
+ * Safes, its link carrying them and its changes; it reads the Safe API whatever this draft's choice, nothing before it's
+ * opened, and there the Safe API is the only way. Leaving it returns here with the selection and draft as they were.
+ * The way signatures are collected is chosen once, before Review builds anything: Back from Review changes it, and
+ * Review builds again.
+ */
+function choicesView() {
+  const proposers = S.mode === 'proposers'
+  const pick = (m: Draft['mode']) => {
+    if (proposers) return leaveProposers(2, m)
+    if (S.d.mode !== m) {
+      S.d.mode = m; S.errors = []; edited() // the other editor's complaint doesn't carry over
+      // A source kept from before shows as read, as on a reload. Only the Safe API draft may look a link up.
+      restoreSource()
+    }
+  }
   const set = (m: Signing) => {
     if (S.d.signing === m) return
     S.d.signing = m; S.errors = []; edited(); resume()
     restoreSource()
   }
-  return html`<div class="signing">
-    <div class="row"><span class="grow">Collect approvals</span><span class="segs">${SIGNINGS.map(m =>
-      html`<button class=${S.d.signing === m ? 'seg on' : 'seg'} aria-pressed=${S.d.signing === m} data-tip=${SIGNING_TEXT[m].about} @click=${() => set(m)}>${SIGNING_TEXT[m].label}</button>`)}</span></div>
-  </div>`
-}
-
-/**
- * Action: Manage owners and Repeat transaction pick the editor shown here at once. Manage proposers opens the proposers
- * page for these Safes, which reads the Safe service whatever this draft's approval method: nothing is read before it's
- * opened, and its Back returns here with the selection and draft as they were.
- */
-function changeStage() {
-  const pick = (m: Draft['mode']) => {
-    if (S.d.mode === m) return
-    S.d.mode = m; S.errors = []; edited() // the other editor's complaint doesn't carry over
-    // A source kept from before shows as read, as on a reload. Only the Safe service draft may look a link up.
-    restoreSource()
-  }
-  const mode = (m: Draft['mode'], label: string) => html`<button class=${S.d.mode === m ? 'seg on' : 'seg'} aria-pressed=${S.d.mode === m} @click=${() => pick(m)}>${label}</button>`
+  const on = (yes: boolean) => (yes ? 'seg on' : 'seg')
+  const mode = (m: Draft['mode'], label: string) => html`<button class=${on(!proposers && S.d.mode === m)} aria-pressed=${!proposers && S.d.mode === m} @click=${() => pick(m)}>${label}</button>`
   const link = proposersLink(selected())
   const toProposers = (e: MouseEvent) => {
     if (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return // a new tab or window opens the link as it is
     e.preventDefault(); history.pushState({ proposers: true }, '', link); route()
   }
+  return html`<div class="choices">
+    <span class="choice-label">Type</span>
+    <span class="segs" role="group" aria-label="Type">${mode('owners', 'Manage owners')}${proposers
+      ? html`<button class="seg on" aria-pressed="true">Manage proposers</button>`
+      : html`<a class="button seg" href=${link} @click=${toProposers}>Manage proposers</a>`}${mode('replicate', 'Build transaction')}</span>
+    <span class="choice-label">Signature collection</span>
+    <span class="segs signing" role="group" aria-label="Signature collection" data-tip=${proposers ? PROPOSERS_TIP : nothing}>${SIGNINGS.map(m => proposers
+      ? html`<button class=${on(m === 'service')} aria-pressed=${m === 'service'} ?disabled=${m !== 'service'}>${SIGNING_TEXT[m].label}</button>`
+      : html`<button class=${on(S.d.signing === m)} aria-pressed=${S.d.signing === m} data-tip=${SIGNING_TEXT[m].about} @click=${() => set(m)}>${SIGNING_TEXT[m].label}</button>`)}</span>
+  </div>`
+}
+
+function changeStage() {
   return html`<section class="card">
-    <div class="row choices">
-      <span class="segs">${mode('owners', 'Manage owners')}${mode('replicate', 'Repeat transaction')}</span>
-      <a class="button ghost" href=${link} @click=${toProposers}>Manage proposers <span class="small">via Safe service</span></a>
-    </div>
-    ${S.d.mode === 'owners' ? html`${ownersEditor()}${signingChoice()}` : html`${signingChoice()}${replicateEditor()}`}
+    ${choicesView()}
+    ${S.d.mode === 'owners' ? ownersEditor() : replicateEditor()}
     ${errorList()}
     ${footer(1, S.d.mode === 'replicate' && S.loadingSource ? waitButton('Loading the transaction…')
       : html`<button class="primary" ?disabled=${S.d.mode === 'replicate' && !S.lines} @click=${() => goTo(3)}>Review ${plural(selected().length, 'Safe')}</button>`)}
@@ -2167,7 +2205,7 @@ function reviewStage() {
       ${synced.length ? html`<span class="muted">${synced.length} already in sync</span>` : nothing}
       ${attention.length ? html`<span class="bad">${attention.length} need${attention.length === 1 ? 's' : ''} attention</span>` : nothing}
       ${loading.length ? html`<span class="muted">${loading.length} checking…</span>` : nothing}
-      <span class="review-method small"><span class="muted">Approvals</span>
+      <span class="review-method small"><span class="muted">Signature collection</span>
         <b>${SIGNING_TEXT[S.d.signing].label}</b>${S.d.signing === 'onchain' ? html`<span class="muted"> · gas required</span>` : nothing}${viaService ? nothing : info(NONCE_TIP)}</span>
     </div>
     ${ready.length ? reviewView(ready.map(p => p.tx!), labels) : nothing}
@@ -2723,13 +2761,13 @@ function walletButton(at: MenuAt = 'header') {
 function view(): TemplateResult {
   return html`
   <header>
-    <a class="brand grow" href=${location.pathname + location.search} @click=${(e: Event) => { e.preventDefault(); if (S.mode === 'compose') return void (S.stage > 1 && goTo(1)); history.pushState({ stage: 1 }, '', location.pathname + location.search); route() }}>Safe Sync</a>
+    <a class="brand grow" href=${location.pathname + location.search} @click=${(e: Event) => { e.preventDefault(); if (S.mode === 'compose') return void (S.stage > 1 && goTo(1)); if (S.mode === 'proposers') return leaveProposers(1); history.pushState({ stage: 1 }, '', location.pathname + location.search); route() }}>Safe Sync</a>
     ${S.settingsOpen ? nothing : html`<button class="ghost icon-btn" aria-label="Settings" data-tip="Settings" @click=${openSettings}>
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
     </button>`}
     ${walletButton()}
   </header>
-  <main class=${S.settingsOpen || S.mode !== 'batch' ? 'narrow' : ''}>${S.settingsOpen ? settingsView() : S.mode === 'batch' ? batchView() : S.mode === 'proposers' ? proposersView() : composeView()}</main>
+  <main class=${S.settingsOpen || S.mode !== 'batch' ? 'narrow' : ''}>${S.settingsOpen ? settingsView() : S.mode === 'batch' ? batchView() : S.mode === 'proposers' ? html`${stageBar(2, true)}${proposersView()}` : composeView()}</main>
   ${S.dropping ? html`<div class="drop-over" aria-hidden="true"><span>${shareIcon('download')}Drop to open</span></div>` : nothing}`
 }
 

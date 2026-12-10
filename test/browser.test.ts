@@ -97,11 +97,11 @@ const counts = (p: Page, want: string[]) => p.until(`JSON.stringify([...document
   .map(td => td.innerText.trim().split('\\n')[0])) === ${JSON.stringify(JSON.stringify(want))}`, `the rows to read ${want.join(', ')}`)
 
 test.skipIf(!enabled)('signatures by link: composed without the service, signed in two browsers, merged in either order, executed by a third', async () => {
-  // The proposer chose Share by link before Review (the draft has it), so preparing asks the service nothing.
+  // The proposer chose Private via URL before Review (the draft has it), so preparing asks the service nothing.
   const proposer = await chrome.page()
   await proposer.go(app)
   await proposer.click('Continue with 3 Safes')
-  await proposer.until(`document.querySelector('.signing .seg.on')?.textContent.trim() === 'Share by link'`, 'the approval method on Action')
+  await proposer.until(`document.querySelector('.signing .seg.on')?.textContent.trim() === 'Private via URL'`, 'the approval method on Action')
   await proposer.click('Review 3 Safes')
   await proposer.until(`/3 ready to sign/.test(document.body.innerText) && !document.querySelector('main .spin')`, 'the review')
   // Why nonces need agreeing on without the service is a hover away, not a paragraph.
@@ -638,7 +638,7 @@ test.skipIf(!enabled)("composing: Review decodes the draft's calls by itself how
   const asked = await fakeSourcify(p, (chainId, address) => ({ body: { chainId: String(chainId), address, match: 'match', runtimeMatch: 'match', abi, compilation: { name: 'MultiSendCallOnly' } } }))
   await p.go(app)
   await p.click('Continue with 3 Safes')
-  await p.click('Repeat transaction')
+  await p.click('Build transaction')
   const source = JSON.stringify({ transactions: [{ to: MULTISEND, value: '0', data }] })
   const field = 'textarea[aria-label="Transaction to copy"]'
   expect(await p.js(`return !!(document.querySelector('.signing').compareDocumentPosition(document.querySelector(${JSON.stringify(field)})) & Node.DOCUMENT_POSITION_FOLLOWING)`)).toBe(true)
@@ -658,7 +658,7 @@ test.skipIf(!enabled)("composing: Review decodes the draft's calls by itself how
     await p.click('Review 3 Safes')
     await decoded(mode)
   }
-  await decoded('Share by link')
+  await decoded('Private via URL')
   const once = SIMPLE_CHAIN_IDS.map(id => `${id} ${MULTISEND} abi,compilation.name`).sort()
   expect(asked.map(askedFor).sort()).toEqual(once)
   expectPrivate(asked, [sb.team.slice(2), data.slice(10)])
@@ -676,13 +676,13 @@ test.skipIf(!enabled)("composing: Review decodes the draft's calls by itself how
   expect(asked.map(askedFor).sort()).toEqual(once)
   expect(sb.service.requests).toEqual([])
   // The Safe service: that does read the service, and still asks Sourcify nothing more.
-  await changeMethod('Safe service')
+  await changeMethod('Safe API')
   expect(sb.service.requests.some(r => r.startsWith('GET '))).toBe(true)
   expect(asked.map(askedFor).sort()).toEqual(once)
   await leave(p)
 }, 60_000)
 
-test.skipIf(!enabled)('Manage proposers reads the selected Safes on demand and returns to the edited action', async () => {
+test.skipIf(!enabled)('Manage proposers is Action for the selected Safes, and leaving it keeps them', async () => {
   sb.service.requests.length = 0
   const p = await chrome.page()
   await p.go(app)
@@ -693,21 +693,54 @@ test.skipIf(!enabled)('Manage proposers reads the selected Safes on demand and r
   await p.click('Approve on-chain')
   await p.js(`const el = document.querySelector('label.check select'); el.value = '1'; el.dispatchEvent(new Event('change'))`)
   const link = 'a[href*="#proposers/"]'
-  expect(await p.text()).toContain('via Safe service')
+  // Two rows of three: what the batch does, and how its signatures are collected, each choice in line with the one above.
+  expect(await p.js(`return [...document.querySelectorAll('.choices .segs')].map(g => [...g.children].map(c => c.textContent.trim() + ' ' + Math.round(c.getBoundingClientRect().left)))`)
+    .then(([type, sig]: string[][]) => [type.map(t => t.replace(/ \d+$/, '')), sig.map(t => t.replace(/ \d+$/, '')), type.map(t => t.match(/\d+$/)![0]).join() === sig.map(t => t.match(/\d+$/)![0]).join()]))
+    .toEqual([['Manage owners', 'Manage proposers', 'Build transaction'], ['Safe API', 'Private via URL', 'Approve on-chain'], true])
+  expect(await p.js(`return document.querySelector(${JSON.stringify(link)}).textContent.trim()`)).toBe('Manage proposers')
   expect(sb.service.requests).toEqual([])
   await p.js(`document.querySelector(${JSON.stringify(link)}).click()`)
-  await p.until(`document.querySelector('main h2')?.textContent === 'Proposers' && /No proposers yet/.test(document.body.innerText)`, 'the selected Safes’ proposers')
+  const onProposers = `document.querySelector('.choices .seg.on')?.textContent.trim() === 'Manage proposers' && /No proposers yet/.test(document.body.innerText)`
+  await p.until(onProposers, 'the selected Safes’ proposers')
+  // It's Action, as the steps say: Safe before it, and no Review, since each change is made from here.
+  const steps = `return [...document.querySelectorAll('.stages .stage')].map(b => b.textContent.trim() + (b.getAttribute('aria-current') ? ' now' : b.disabled ? ' off' : ''))`
+  expect(await p.js(steps)).toEqual(['1Safe', '2Action now', '3Review off'])
+  // The same two rows: proposers live in the Safe API, so it's the only way their signatures are collected.
+  expect(await p.js(`return [[...document.querySelectorAll('.signing .seg.on')].map(b => b.textContent.trim()), [...document.querySelectorAll('.signing .seg:disabled')].map(b => b.textContent.trim())]`))
+    .toEqual([['Safe API'], ['Private via URL', 'Approve on-chain']])
   const proposerPage = await here(p)
   expect(sb.service.requests.filter(r => r.startsWith('GET ') && r.includes('/delegates/?safe='))).toHaveLength(2)
-  await p.click('← Back')
-  await p.until(`document.querySelector('.stage[aria-current=step]')?.textContent.includes('Action')`, 'back to Action')
+  // Another type is Action as it was left.
+  await p.click('Manage owners')
+  await p.until(`document.querySelector('.stage[aria-current=step]')?.textContent.includes('Action') && !document.querySelector('.p-safes')`, 'back to Action')
+  expect(await p.js(steps)).toEqual(['1Safe', '2Action now', '3Review'])
   expect(await p.js("return document.querySelector('label.check select').value")).toBe('1')
   expect(await p.js("return document.querySelector('.signing .seg.on').textContent.trim()")).toBe('Approve on-chain')
   expect(await p.js(`return document.querySelector(${JSON.stringify(link)}).href`)).toBe(proposerPage)
+  // Back goes to Safe, as it does from Action, with the same Safes picked.
+  await p.js(`document.querySelector(${JSON.stringify(link)}).click()`)
+  await p.until(onProposers, 'the proposers page again')
+  await p.click('← Back')
+  await p.until(`document.querySelector('.stage[aria-current=step]')?.textContent.includes('Safe') && ${p.button('Continue with 2 Safes')}`, 'Safe, with its 2 Safes')
+  await p.click('Continue with 2 Safes')
+  await p.until(`document.querySelector('label.check select')?.value === '1'`, 'the edited action kept')
+  // Its link opened on its own, the page is the same; Build transaction there leaves it for a new batch, with that choice on.
   await p.go(proposerPage)
-  await p.until(`document.querySelector('main h2')?.textContent === 'Proposers' && /No proposers yet/.test(document.body.innerText)`, 'a directly opened proposer link')
+  await p.until(onProposers, 'a directly opened proposer link')
+  await p.click('Build transaction')
+  await p.until(`!document.querySelector('.p-safes') && !location.hash.includes('proposers')`, 'the proposers page left')
+  expect(await p.js(`return location.hash`)).toBe('')
+  expect(await p.js(steps)).toEqual(['1Safe', '2Action now', '3Review off'])
+  expect(await p.js("return document.querySelector('.choices .seg.on').textContent.trim()")).toBe('Build transaction')
+  // Opened where the draft is for other Safes (here, none), the link's Safes become the draft: Safe shows those.
+  await p.js("localStorage.removeItem('safesync:draft')")
+  await p.go(proposerPage)
+  await p.until(onProposers, 'the link opened with no draft')
+  await p.js("document.querySelector('.stages .stage').click()")
+  await p.until(`document.querySelector('.stage[aria-current=step]')?.textContent.includes('Safe') && ${p.button('Continue with 2 Safes')}`, 'Safe, with the link’s 2 Safes')
+  expect(await p.js("return JSON.parse(localStorage.getItem('safesync:draft')).safes.length")).toBeGreaterThan(0)
   await leave(p)
-}, 45_000)
+}, 60_000)
 
 test.skipIf(!enabled)('a late source lookup cannot clear the review of a different action', async () => {
   const p = await chrome.page(), hash = '0x' + 'ef'.repeat(32)
@@ -725,7 +758,7 @@ test.skipIf(!enabled)('a late source lookup cannot clear the review of a differe
   await p.click('Continue with 3 Safes')
   await p.until('window.finishSource', 'the source lookup in flight')
   await p.click('Manage owners')
-  await p.click('Share by link')
+  await p.click('Private via URL')
   await p.click('Review 3 Safes')
   await p.until(`/[1-3] ready to sign/.test(document.querySelector('.summary')?.innerText) && !document.querySelector('.summary')?.innerText.includes('checking')`, 'the owner review')
   const summary = await p.js("return document.querySelector('.summary').innerText")
@@ -744,7 +777,7 @@ test.skipIf(!enabled)('opening a draft that failed preflight still decodes its c
     : { body: { chainId: String(chainId), address, runtimeMatch: 'exact_match', abi } })
   await p.go(app)
   await p.click('Continue with 3 Safes')
-  await p.click('Repeat transaction')
+  await p.click('Build transaction')
   // The Safe isn't one of its own owners, so this call fails the simulation.
   await p.type('textarea[aria-label="Transaction to copy"]', JSON.stringify({ transactions: [{ to: sb.team, value: '0', data }] }))
   await p.until(`/from a Transaction Builder file/.test(document.body.innerText)`, 'the source read')
@@ -1080,7 +1113,7 @@ test.skipIf(!enabled)('a link from before the short format is passed on short, a
   await editor.go(brief)
   await editor.until(`document.querySelector('.fingerprint')?.textContent === ${JSON.stringify(batchId(batch))}`, 'the batch from the short link')
   await editor.click('Edit')
-  await editor.until(`/1 call from a Transaction Builder file/.test(document.body.innerText) && document.querySelector('.signing .seg.on')?.textContent.trim() === 'Share by link'`, 'the draft rebuilt')
+  await editor.until(`/1 call from a Transaction Builder file/.test(document.body.innerText) && document.querySelector('.signing .seg.on')?.textContent.trim() === 'Private via URL'`, 'the draft rebuilt')
   await editor.click('Review 3 Safes')
   await editor.until(`/3 ready to sign/.test(document.body.innerText) && !document.querySelector('main .spin')`, 'the review again')
   await editor.click('Copy signing link')

@@ -81,7 +81,7 @@ Open the Safe again afterwards and the amber is gone: the same owners and thresh
 ### Proposers on every chain too
 
 Proposers (Safe{Wallet} delegates) propose transactions without being owners. On **Action**, choose
-**Manage proposers** to read the selected Safes’ proposers from the Safe service. Mark one to add
+**Manage proposers** as the type to read the selected Safes’ proposers from the Safe service. Mark one to add
 where it's missing, or to remove, or type a new one, then make every change in one go: a signature per
 proposer, no transaction, nothing to execute.
 
@@ -95,10 +95,12 @@ click once.
 
 ### Without the Safe service
 
-Choose the approval method on **Action**. **Safe service** is the default. The other two collect
-approvals independently of the Safe service.
+**Action** has two rows of choices: the **Type** of batch (**Manage owners**, **Manage proposers** or
+**Build transaction**) and its **Signature collection**. **Safe API** (the Safe service) is the default;
+**Private via URL** and **Approve on-chain** collect approvals independently of it. Proposers live in the
+Safe service, so that's the only way to change them.
 
-- **Share by link.** Three steps for each signer, across the page with each one's button beneath it: connect,
+- **Private via URL.** Three steps for each signer, across the page with each one's button beneath it: connect,
   sign, then share the link with **Copy link** (the link icon). The link holds the batch and every signature
   this browser has seen, and signing sends nothing anywhere, so a signature exists only in that browser until
   its link is sent. The last step stays marked until the link is copied, a visit later too, and leaving the
@@ -174,8 +176,8 @@ downloads source files on demand. Safe state and simulations use the configured 
   and how many owners have signed it; replacing one takes its nonce and leaves the rest of the queue.
 - **A stopped chain isn't signed for.** A chain with no block for six hours, or an RPC stuck on an old
   one, shows as stopped rather than as the Safe it last held.
-- **Repeat transaction** uses Transaction Builder JSON to repeat the calls on each selected Safe.
-  With **Safe service** selected, you can also paste a Safe{Wallet} transaction link.
+- **Build transaction** takes Safe{Wallet} Transaction Builder JSON and repeats its calls on each
+  selected Safe. With **Safe API** selected, you can also paste a Safe{Wallet} transaction link.
 - **Proposers** can propose a link's transactions; their signature doesn't count toward the threshold.
   Like Safe{Wallet}, Safe Sync lists the ones named for that Safe, not the ones an owner named for all of
   its Safes.
