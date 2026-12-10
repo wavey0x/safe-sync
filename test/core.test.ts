@@ -207,6 +207,13 @@ test('a transaction written as Transaction Builder JSON reads back as the action
   // When the address isn't "this Safe" on the batch's other Safes, it stays as written.
   expect(linesFromTxBuilder(JSON.parse(txBuilderFrom(single, '', false)))).toBe(`${OWNERS[0]} value=5 ${single.data}`)
   expect(() => txBuilderFrom({ ...single, operation: 1 })).toThrow('DELEGATECALL')
+  // Safe{Wallet}'s own files carry each call twice, as data and as contractMethod with its values: they must agree.
+  const transfer = { name: 'transfer', inputs: [{ name: 'to', type: 'address' }, { name: 'amount', type: 'uint256' }], payable: false }
+  const call = (amount: string) => ({ transactions: [{ to: OWNERS[0], value: '5', data: single.data, contractMethod: transfer, contractInputsValues: { to: ORIGINAL, amount } }] })
+  expect(linesFromTxBuilder(call('1'))).toBe(`${OWNERS[0]} value=5 ${single.data}`)
+  expect(() => linesFromTxBuilder(call('2'))).toThrow("Call 1's data isn't transfer with its contractInputsValues")
+  // A method with no values given, or none it can encode, leaves the data to speak for itself.
+  expect(linesFromTxBuilder({ transactions: [{ ...call('1').transactions[0], contractInputsValues: null }] })).toBe(`${OWNERS[0]} value=5 ${single.data}`)
 })
 
 test('signatures are packed in ascending owner order, threshold only', () => {

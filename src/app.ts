@@ -155,6 +155,7 @@ function showTip(el: Element | null) {
   if (!tipFor || !text) return
   tip.textContent = text
   tip.classList.toggle('mono', /^0x[0-9a-f]+$/i.test(text)) // addresses and hashes, in full on one line
+  tip.classList.toggle('lines', text.includes('\n')) // a tooltip written in lines keeps them
   const a = tipFor.getBoundingClientRect(), t = tip.getBoundingClientRect(), above = a.top - t.height - 8
   const left = Math.min(Math.max(8, a.left + a.width / 2 - t.width / 2), innerWidth - t.width - 8)
   tip.style.left = `${left}px`
@@ -1907,13 +1908,25 @@ function ownersEditor() {
     </div>`
 }
 
+const PAYLOAD_TIP = `Transaction Builder JSON, as Safe{Wallet}'s Transaction Builder saves it:
+{"transactions": [{"to": "0x…", "value": "0", "data": "0x…"}]}
+
+Each call has to, value in wei, and data, or contractMethod with contractInputsValues. With both, they must match.
+meta.createdFromSafeAddress, if there: that Safe's address stands for each Safe's own.
+chainId is ignored: the calls go to every selected Safe, as one transaction. No delegatecalls.`
+
+/** Build transaction's third row: what to repeat on every Safe. */
 function replicateEditor() {
   // A Safe{Wallet} link is looked up in the Safe service: a link or on-chain draft takes Transaction Builder JSON.
-  const placeholder = S.d.signing === 'service' ? 'Safe{Wallet} transaction link, or Transaction Builder JSON' : 'Transaction Builder JSON'
+  const service = S.d.signing === 'service'
+  const placeholder = service ? 'Safe{Wallet} transaction link, or Transaction Builder JSON' : 'Transaction Builder JSON'
   return html`
-    <textarea rows="3" spellcheck="false" aria-label="Transaction to copy" placeholder=${placeholder}
-      .value=${live(S.d.source)} @input=${(e: any) => { S.d.source = e.target.value; S.lines = ''; edited(); loadSource() }}></textarea>
-    ${S.lines ? html`<div class="small good">✓ ${S.sourceNote}</div>` : nothing}`
+    <span class="choice-label payload-label">Payload${info(service ? `${PAYLOAD_TIP}\n\nOr a Safe{Wallet} transaction link, looked up in the Safe API.` : PAYLOAD_TIP)}</span>
+    <div class="payload">
+      <textarea rows="3" spellcheck="false" aria-label="Transaction to copy" placeholder=${placeholder}
+        .value=${live(S.d.source)} @input=${(e: any) => { S.d.source = e.target.value; S.lines = ''; edited(); loadSource() }}></textarea>
+      ${S.lines ? html`<div class="small good">✓ ${S.sourceNote}</div>` : nothing}
+    </div>`
 }
 
 /** Who's named, then where: "not on" the few chains it's missing from (amber, like a drifted chain), or "only on" the few it's on. */
@@ -2089,7 +2102,8 @@ const PROPOSERS_TIP = 'Proposers live in the Safe API: an owner adds or removes 
  * The way signatures are collected is chosen once, before Review builds anything: Back from Review changes it, and
  * Review builds again.
  */
-function choicesView() {
+/** Action's choices, a label beside each row; Build transaction adds its payload as a third (`more`). */
+function choicesView(more?: TemplateResult) {
   const proposers = S.mode === 'proposers'
   const pick = (m: Draft['mode']) => {
     if (proposers) return leaveProposers(2, m)
@@ -2105,7 +2119,8 @@ function choicesView() {
     restoreSource()
   }
   const on = (yes: boolean) => (yes ? 'seg on' : 'seg')
-  const mode = (m: Draft['mode'], label: string) => html`<button class=${on(!proposers && S.d.mode === m)} aria-pressed=${!proposers && S.d.mode === m} @click=${() => pick(m)}>${label}</button>`
+  const mode = (m: Draft['mode'], label: string) => html`<button class=${on(!proposers && S.d.mode === m)} aria-pressed=${!proposers && S.d.mode === m} @click=${() => pick(m)}>${shareIcon(m === 'owners' ? 'owners' : 'braces')}${label}</button>`
+  const how = (m: Signing) => shareIcon(m === 'service' ? 'cloud' : m === 'link' ? 'lock' : 'cube')
   const link = proposersLink(selected())
   const toProposers = (e: MouseEvent) => {
     if (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return // a new tab or window opens the link as it is
@@ -2114,19 +2129,19 @@ function choicesView() {
   return html`<div class="choices">
     <span class="choice-label">Type</span>
     <span class="segs" role="group" aria-label="Type">${mode('owners', 'Manage owners')}${proposers
-      ? html`<button class="seg on" aria-pressed="true">Manage proposers</button>`
-      : html`<a class="button seg" href=${link} @click=${toProposers}>Manage proposers</a>`}${mode('replicate', 'Build transaction')}</span>
+      ? html`<button class="seg on" aria-pressed="true">${shareIcon('proposers')}Manage proposers</button>`
+      : html`<a class="button seg" href=${link} @click=${toProposers}>${shareIcon('proposers')}Manage proposers</a>`}${mode('replicate', 'Build transaction')}</span>
     <span class="choice-label">Signature collection</span>
     <span class="segs signing" role="group" aria-label="Signature collection" data-tip=${proposers ? PROPOSERS_TIP : nothing}>${SIGNINGS.map(m => proposers
-      ? html`<button class=${on(m === 'service')} aria-pressed=${m === 'service'} ?disabled=${m !== 'service'}>${SIGNING_TEXT[m].label}</button>`
-      : html`<button class=${on(S.d.signing === m)} aria-pressed=${S.d.signing === m} data-tip=${SIGNING_TEXT[m].about} @click=${() => set(m)}>${SIGNING_TEXT[m].label}</button>`)}</span>
+      ? html`<button class=${on(m === 'service')} aria-pressed=${m === 'service'} ?disabled=${m !== 'service'}>${how(m)}${SIGNING_TEXT[m].label}</button>`
+      : html`<button class=${on(S.d.signing === m)} aria-pressed=${S.d.signing === m} data-tip=${SIGNING_TEXT[m].about} @click=${() => set(m)}>${how(m)}${SIGNING_TEXT[m].label}</button>`)}</span>
+    ${more ?? nothing}
   </div>`
 }
 
 function changeStage() {
   return html`<section class="card">
-    ${choicesView()}
-    ${S.d.mode === 'owners' ? ownersEditor() : replicateEditor()}
+    ${S.d.mode === 'owners' ? html`${choicesView()}${ownersEditor()}` : choicesView(replicateEditor())}
     ${errorList()}
     ${footer(1, S.d.mode === 'replicate' && S.loadingSource ? waitButton('Loading the transaction…')
       : html`<button class="primary" ?disabled=${S.d.mode === 'replicate' && !S.lines} @click=${() => goTo(3)}>Review ${plural(selected().length, 'Safe')}</button>`)}
@@ -2308,6 +2323,13 @@ function readyCell(r: Row, st: ReturnType<typeof status>, own = true) {
 }
 
 const shareIconPaths = {
+  // Action's choices (Tabler outline icons, MIT): owners, proposers, transaction; Safe API, private link, on-chain.
+  owners: 'M5 7a4 4 0 1 0 8 0a4 4 0 1 0-8 0 M3 21v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2 M16 3.13a4 4 0 0 1 0 7.75 M21 21v-2a4 4 0 0 0-3-3.85',
+  proposers: 'M8 7a4 4 0 1 0 8 0a4 4 0 0 0-8 0 M6 21v-2a4 4 0 0 1 4-4h3.5 M18.42 15.61a2.1 2.1 0 0 1 2.97 2.97l-3.39 3.42h-3v-3l3.42-3.39z',
+  braces: 'M7 4a2 2 0 0 0-2 2v3a2 3 0 0 1-2 3a2 3 0 0 1 2 3v3a2 2 0 0 0 2 2 M17 4a2 2 0 0 1 2 2v3a2 3 0 0 0 2 3a2 3 0 0 0-2 3v3a2 2 0 0 1-2 2',
+  cloud: 'M6.657 18c-2.572 0-4.657-2.007-4.657-4.483c0-2.475 2.085-4.482 4.657-4.482c.393-1.762 1.794-3.2 3.675-3.773c1.88-.572 3.956-.193 5.444 1c1.488 1.19 2.162 3.007 1.77 4.769h.99c1.913 0 3.464 1.56 3.464 3.486c0 1.927-1.551 3.487-3.465 3.487h-11.878',
+  lock: 'M5 13a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2h-10a2 2 0 0 1-2-2v-6z M11 16a1 1 0 1 0 2 0a1 1 0 0 0-2 0 M8 11v-4a4 4 0 1 1 8 0v4',
+  cube: 'M21 16.008v-8.018a1.98 1.98 0 0 0-1-1.717l-7-4.008a2.016 2.016 0 0 0-2 0l-7 4.008c-.619.355-1 1.01-1 1.718v8.018c0 .709.381 1.363 1 1.717l7 4.008a2.016 2.016 0 0 0 2 0l7-4.008c.619-.355 1-1.01 1-1.718z M12 22v-10 M12 12l8.73-5.04 M3.27 6.96l8.73 5.04',
   link: 'M10 13a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-2 2 M14 11a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l2-2',
   signature: 'm21 17-2.156-1.868A.5.5 0 0 0 18 15.5v.5a1 1 0 0 1-1 1h-2a1 1 0 0 1-1-1c0-2.545-3.991-3.97-8.5-4a1 1 0 0 0 0 5c4.153 0 4.745-11.295 5.708-13.5a2.5 2.5 0 1 1 3.31 3.284 M3 21h18',
   paste: 'M9 5H6a2 2 0 0 0-2 2v13h15V7a2 2 0 0 0-2-2h-2 M9 3h6v4H9z M8 12h7 M8 16h5',

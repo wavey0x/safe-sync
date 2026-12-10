@@ -177,7 +177,9 @@ downloads source files on demand. Safe state and simulations use the configured 
 - **A stopped chain isn't signed for.** A chain with no block for six hours, or an RPC stuck on an old
   one, shows as stopped rather than as the Safe it last held.
 - **Build transaction** takes Safe{Wallet} Transaction Builder JSON and repeats its calls on each
-  selected Safe. With **Safe API** selected, you can also paste a Safe{Wallet} transaction link.
+  selected Safe (the ⓘ beside **Payload** shows the format). A call given both as `data` and as
+  `contractMethod` with its values is refused unless the two match. With **Safe API** selected, you can
+  also paste a Safe{Wallet} transaction link.
 - **Proposers** can propose a link's transactions; their signature doesn't count toward the threshold.
   Like Safe{Wallet}, Safe Sync lists the ones named for that Safe, not the ones an owner named for all of
   its Safes.

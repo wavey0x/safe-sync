@@ -240,11 +240,20 @@ export function parseActions(text: string): { actions: Action[]; errors: string[
 export function linesFromTxBuilder(j: any): string {
   if (!Array.isArray(j.transactions)) throw new Error('missing transactions[]')
   const src: string | undefined = j.meta?.createdFromSafeAddress
-  return j.transactions.map((t: any) => {
+  return j.transactions.map((t: any, n: number) => {
     let data: string = t.data && t.data !== '0x' ? t.data : '0x'
-    if (data === '0x' && t.contractMethod) {
+    if (t.contractMethod) {
       const fn = { type: 'function', name: t.contractMethod.name, inputs: t.contractMethod.inputs, outputs: [], stateMutability: 'nonpayable' } as AbiFunction
-      data = encodeFunctionData({ abi: [fn], args: fn.inputs.map(i => coerce(i.type, t.contractInputsValues?.[i.name!] ?? '', getAddress)) })
+      const encode = () => encodeFunctionData({ abi: [fn], args: fn.inputs.map(i => coerce(i.type, t.contractInputsValues?.[i.name!] ?? '', getAddress)) })
+      if (data === '0x') data = encode()
+      // The method and its values are what someone reading the file sees, and data is what's signed: with both, they
+      // must be the same call. A method this can't encode leaves the data as it is, which Review decodes.
+      else if (t.contractInputsValues || !fn.inputs?.length) {
+        let named: string | undefined
+        try { named = encode() } catch { /* the data stands */ }
+        if (named && named.toLowerCase() !== data.toLowerCase())
+          throw new Error(`Call ${n + 1}'s data isn't ${fn.name} with its contractInputsValues: the file doesn't say what it does`)
+      }
     }
     return replicateLine({ to: t.to, value: String(t.value || 0), data, operation: 0 }, src)
   }).join('\n')

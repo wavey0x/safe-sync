@@ -141,12 +141,19 @@ details summary { cursor: pointer; color: var(--muted); font-size: 12px; }
 .choices { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: center; gap: 10px 20px; }
 .choice-label { color: var(--muted); }
 .choices .segs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.choices .seg { justify-content: center; text-align: center; white-space: nowrap; text-decoration: none; }
+.choices .seg { display: flex; align-items: center; justify-content: center; gap: 7px; text-align: center; white-space: nowrap; text-decoration: none; }
+/* Each choice's icon: quiet beside its label, in the accent once chosen */
+.choices .seg .share-icon { width: 15px; height: 15px; opacity: .7; }
+.choices .seg.on .share-icon { opacity: 1; color: var(--good); }
 .choices .seg:disabled { opacity: .35; }
+/* The payload's label sits level with the field's first line */
+.payload-label { align-self: start; padding-top: 9px; }
+.payload { display: grid; gap: 6px; min-width: 0; }
 @media (max-width: 560px) {
   .choices { grid-template-columns: minmax(0, 1fr); gap: 6px; }
-  .choices .segs + .choice-label { margin-top: 6px; }
-  .choices .seg { white-space: normal; padding: 6px 8px; }
+  .choices .choice-label:not(:first-child) { margin-top: 6px; }
+  .payload-label { padding-top: 0; }
+  .choices .seg { white-space: normal; padding: 6px 8px; flex-direction: column; gap: 3px; }
 }
 @media (pointer: coarse) { .file-option { min-height: 40px; } }
 @media (max-width: 520px) {
@@ -235,6 +242,7 @@ button:disabled:has(.spin) { opacity: .75; cursor: progress; }
   background: var(--tip-bg); color: var(--tip-fg); border: 1px solid var(--tip-line); font: 500 12px/1.45 system-ui, -apple-system, Segoe UI, sans-serif;
   overflow-wrap: anywhere; box-shadow: 0 6px 20px rgba(0,0,0,.22); pointer-events: none; visibility: hidden; }
 .tip.on { visibility: visible; }
+.tip.lines { white-space: pre-line; max-width: min(380px, calc(100vw - 16px)); }
 /* Addresses and hashes: monospace, in full on one line when the viewport allows */
 .tip.mono { max-width: calc(100vw - 16px); font: 500 11.5px/1.45 var(--mono); letter-spacing: -.01em; }
 /* A small pointer toward the element, drawn as a rotated square in the tooltip's own colours */
