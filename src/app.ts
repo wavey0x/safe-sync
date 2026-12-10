@@ -1483,6 +1483,15 @@ const gasNow = (r: Row) => r.mode !== 'link'
 const gasOf = (r: Row): Gas => (gasNow(r) ? gasFor(r) : S.gas[`${S.account}:${r.hash}`.toLowerCase()] ?? {})
 /** Ready, and the wallet has the gas: what Queue all executions takes. */
 const executable = (r: Row) => status(r).kind === 'ready' && !!S.account && !gasOf(r).checking && !gasOf(r).low
+/**
+ * A link batch whose Safes are read and all have every signature they need: executing is what's left, until each is
+ * executed (and after, when it was here).
+ */
+function fullySigned() {
+  if (!S.batch || signingOf(S.batch) !== 'link' || !S.rows.length) return false
+  const kinds = S.rows.map(r => status(r).kind)
+  return kinds.every(k => k === 'ready' || k === 'waiting' || k === 'executed') && (kinds.some(k => k !== 'executed') || S.rows.some(r => r.execOk))
+}
 
 /** Executions wait their turn: the wallet gets one at a time, each on its own network. */
 function queueExecutions(rows: Row[]) {
@@ -2236,7 +2245,7 @@ const queueLink = (tx: { chainId: number; safe: string }) => { const s = chainOf
  */
 function sigCount(r: Row, st: ReturnType<typeof status>) {
   const n = validSigs(r).length, t = r.threshold!, queue = r.mode === 'service' && queueLink(r.tx)
-  const cls = n === 0 && r.proposed ? 'count proposed' : 'count', style = `--t: ${t}`
+  const cls = n === 0 && r.proposed ? 'count proposed' : n >= t ? 'count full' : 'count', style = `--t: ${t}`
   const body = html`${st.text}<span class="dashes" aria-hidden="true">${Array.from({ length: t }, (_, i) => html`<i class=${i < n ? 'on' : ''}></i>`)}</span>`
   return queue
     ? html`<a class=${cls} style=${style} href=${queue} target="_blank" rel="noopener" data-tip=${st.detail ?? nothing} @click=${(e: Event) => e.stopPropagation()}>${body}</a>`
@@ -2245,12 +2254,18 @@ function sigCount(r: Row, st: ReturnType<typeof status>) {
 
 
 /** Ready: Execute, queued once clicked; disabled, with the wallet's balance beside it, when that won't pay for the gas. */
-function readyCell(r: Row, st: ReturnType<typeof status>) {
-  if (S.execQueue.includes(r)) return html`<i class="small muted">queued</i>`
-  if (!S.account) return html`<span class="good">${st.text}</span>`
+/**
+ * A Safe at its threshold keeps its count, full, beside what can be done with it: its own Execute, unless the card's
+ * Execute step stands for it (`own` false: a fully signed link batch of one Safe to execute).
+ */
+function readyCell(r: Row, st: ReturnType<typeof status>, own = true) {
+  const n = validSigs(r).length, t = r.threshold!
+  const count = sigCount(r, { ...st, text: `${n}/${t}`, detail: `${n} of ${t} ${r.mode === 'onchain' ? 'approvals on-chain' : 'signatures'}: ready to execute` })
+  if (S.execQueue.includes(r)) return html`${count} <i class="small muted">queued</i>`
+  if (!S.account) return count
   const g = gasOf(r), sym = chainOf(r.tx.chainId)?.symbol ?? 'ETH'
-  return html`<button class="exec" ?disabled=${g.checking || g.low || S.signing} data-tip=${g.checking ? 'Checking gas…' : nothing}
-    @click=${(e: Event) => { e.stopPropagation(); queueExecutions([r]) }}>Execute</button>${g.low ? html`<i class="small muted aside"
+  return html`${count}${own ? html` <button class="exec" ?disabled=${g.checking || g.low || S.signing} data-tip=${g.checking ? 'Checking gas…' : nothing}
+    @click=${(e: Event) => { e.stopPropagation(); queueExecutions([r]) }}>Execute</button>` : nothing}${g.low ? html`<i class="small muted aside"
     data-tip=${g.need !== undefined ? `Needs about ${amount(g.need)} ${sym} for gas` : `Not enough ${sym} for gas`}>${amount(g.have ?? 0n)} ${sym}</i>` : nothing}`
 }
 
@@ -2285,7 +2300,9 @@ const SHARE_TIP = 'Signing sends nothing: your signature is only in this link an
  * the end. Who has signed, and adding signatures sent here, head the Safes below (`signersHead`).
  */
 type Flow = { connect: StepAt; sign: StepAt; share: StepAt; signing: unknown; under: unknown }
-function signaturePanel(needsSignature: boolean, flow?: Flow) {
+/** Once a link batch has every signature it needs, two steps: connect, execute. Passing the link on is a tool beside them. */
+type ExecFlow = { connect: StepAt; execute: StepAt; action: unknown }
+function signaturePanel(needsSignature: boolean, flow?: Flow, exec?: ExecFlow) {
   const share = flow?.share
   const rows = S.rows, held = rows.reduce((n, r) => n + Object.keys(r.sigs).length, 0)
   const blocked = !S.urlReady || !!S.merging, long = S.urlReady && signedUrl().length > MAX_MESSAGE
@@ -2295,7 +2312,7 @@ function signaturePanel(needsSignature: boolean, flow?: Flow) {
   // Passing the link on is the next step once a connected signer has nothing left to sign. Until then it's one tool among
   // the others: connecting, or signing, stands out instead. What stands out on a signing page is always the same: the
   // one action needed now has a light running around its border, as Connect wallet does. Nothing there is filled.
-  const next = share ? share === 'now' : !!S.account && !needsSignature && held > 0
+  const next = exec ? false : share ? share === 'now' : !!S.account && !needsSignature && held > 0
   // Each tool is its icon, and its name is its tooltip. Used, its icon is a check for a moment.
   const tool = (cls: string, label: string, hint: string, icon: keyof typeof shareIconPaths, did: typeof S.shareCopied, click: () => void) =>
     html`<button class=${cls} aria-label=${label} data-tip=${S.shareCopied === did && did ? (did === 'file' ? 'Saved' : 'Copied') : hint} ?disabled=${blocked} @click=${click}>${shareIcon(S.shareCopied === did && did ? 'check' : icon)}</button>`
@@ -2319,6 +2336,17 @@ function signaturePanel(needsSignature: boolean, flow?: Flow) {
         <div class="flow-act">${tools}${flow.share === 'now' ? html`<span class="muted small">it holds your signature</span>` : nothing}</div>
       </div>
     </div>${flow.under}`
+    : exec ? html`<div class="flow exec-flow">
+      <div class=${`flow-step ${exec.connect}`}>
+        <div class="flow-head">${stepMark(1, exec.connect)}<span class="step-label">Connect</span><i class=${exec.connect === 'done' ? 'flow-line done' : 'flow-line'} aria-hidden="true"></i></div>
+        <div class="flow-act">${walletButton('card')}</div>
+      </div>
+      <div class=${`flow-step ${exec.execute}`}>
+        <div class="flow-head">${stepMark(2, exec.execute)}<span class="step-label">Execute</span></div>
+        <div class="flow-act">${exec.action}</div>
+      </div>
+      <div class="flow-tools">${tools}</div>
+    </div>`
     : tools}
     <span class="sr-only" role="status">${S.shareCopied === 'link' ? 'Link copied' : S.shareCopied === 'signature' ? 'Signature data copied' : S.shareCopied === 'file' ? 'File saved' : ''}</span>
     ${rows.some(r => r.unsaved && Object.keys(r.sigs).length) ? html`<span class="small warn">Storage unavailable. Copy the link before closing.</span>` : nothing}
@@ -2390,8 +2418,11 @@ function progressView() {
   // the link.
   // Shown before a wallet is connected too, while signatures are still wanted: most who open a signing link then are
   // there to sign.
-  const wanted = S.rows.some(r => ['collecting', 'loading', 'unknown'].includes(status(r).kind))
-  const stepped = mode === 'link' && (S.account ? yours.length > 0 || undecided : wanted)
+  // Signatures are wanted while a Safe has fewer than its threshold, or will be: one still being read whose link held no
+  // signature for it. A Safe read before its link's signatures count could be either, so the steps wait for it.
+  const wanted = S.rows.some(r => { const k = status(r).kind; return k === 'collecting' || ((k === 'loading' || k === 'unknown') && !Object.keys(r.sigs).length) })
+  const execStep = fullySigned()
+  const stepped = mode === 'link' && wanted && (S.account ? yours.length > 0 || undecided : true)
   // One thing to sign needs no bar beside its step's mark.
   const bar = stepped && yours.length < 2 ? nothing : html`<div class="bar"><i style=${`width:${yours.length ? Math.round((done / yours.length) * 100) : 0}%`}></i></div>`
   const cur = S.current
@@ -2415,8 +2446,22 @@ function progressView() {
       : html`<span class="done-msg">${finished}</span>`,
     under: !S.account ? nothing : S.signing ? html`${bar}${signingNow}` : remaining || yours.length ? bar : nothing,
   }
+  // Fully signed: executing is what's left, for anyone with a wallet and gas. The step stands for every Safe that can go
+  // now; one at a time, each on its own network.
+  const allExecuted = S.rows.every(r => status(r).kind === 'executed')
+  const exec: ExecFlow | undefined = !execStep ? undefined : {
+    connect: S.account ? 'done' : 'now',
+    execute: allExecuted ? 'done' : S.account ? 'now' : 'todo',
+    action: allExecuted ? html`<span class="done-msg">${S.rows.length > 1 ? `Executed all ${S.rows.length}` : 'Executed'}</span>`
+      : !S.account ? html`<button disabled>Execute</button>`
+      : S.executing ? html`${busyLine('Executing…')}<button @click=${() => stop()}>Stop</button>`
+      : !queueable.length && S.rows.some(r => r.execHash) ? busyLine('Executing…')
+      : html`<button class=${queueable.length && !busy ? 'glint' : nothing} ?disabled=${!queueable.length || busy}
+          data-tip=${queueable.length ? nothing : checkingGas ? 'Checking gas…' : 'Nothing can execute yet: each Safe\'s row says why'}
+          @click=${() => queueExecutions(queueable)}>${S.waiting ? 'Waiting for wallet…' : `Execute${queueable.length > 1 ? ` ${queueable.length}` : ''}`}</button>${executed ? html`<span class="muted small">Executed ${executed} of ${S.rows.length}</span>` : nothing}`,
+  }
   return html`
-  ${flow ? signaturePanel(remaining > 0, flow) : html`
+  ${flow ? signaturePanel(remaining > 0, flow) : exec ? signaturePanel(false, undefined, exec) : html`
     ${!S.account ? html`<div>${walletButton('card')}</div>`
     : S.signing ? html`<div class="row"><b class="grow">${working} ${Math.min(done + 1, yours.length)} of ${yours.length}</b><button @click=${() => stop()}>Pause</button></div>
       ${bar}
@@ -2433,13 +2478,13 @@ function progressView() {
     : undecided ? nothing
     : html`<div class="muted">${involved ? `Nothing left for you to ${sign}` : 'Not an owner of these Safes'}</div>`}
     ${mode === 'link' ? signaturePanel(remaining > 0) : nothing}`}
-  ${mode !== 'link' || waitText || executed || queueable.length || S.executing ? html`<div class="row small">
+  ${mode !== 'link' || waitText || (!exec && (executed || queueable.length || S.executing)) ? html`<div class="row small">
     <div class="grow stack">
       ${waitText ? busyLine(waitText) : nothing}
-      ${mode !== 'link' || executed ? html`<span class="muted">Executed ${executed} of ${S.rows.length}</span>` : nothing}
+      ${(mode !== 'link' || executed) && !exec ? html`<span class="muted">Executed ${executed} of ${S.rows.length}</span>` : nothing}
     </div>
-    ${queueable.length && !S.signing ? html`<button ?disabled=${checkingGas} @click=${() => queueExecutions(queueable)}>Queue all executions</button>` : nothing}
-    ${S.executing ? html`<button @click=${() => stop()}>Stop</button>` : nothing}
+    ${queueable.length && !S.signing && !exec ? html`<button ?disabled=${checkingGas} @click=${() => queueExecutions(queueable)}>Queue all executions</button>` : nothing}
+    ${S.executing && !exec ? html`<button @click=${() => stop()}>Stop</button>` : nothing}
     ${mode !== 'link' ? html`<button class="ghost" aria-label="Refresh" data-tip="Read every Safe again" @click=${refresh} ?disabled=${busy}>↻</button>` : nothing}
   </div>` : nothing}
   ${!storageOk ? html`<div class="notice">This browser can't save signatures</div>` : nothing}
@@ -2466,8 +2511,9 @@ function batchView() {
 
   <section class="card">
     ${mode === 'link' ? signersHead() : nothing}
-    <div class="scroll"><table class="list"><tbody>${S.rows.map(r => {
+    <div class="scroll"><table class="list"><tbody>${S.rows.map((r, _, all) => {
       const st = status(r)
+      const own = !(fullySigned() && all.filter(x => status(x).kind === 'ready').length < 2) // else the card's Execute is it
       const link = safeLink(r.tx, r.proposed ? r.hash : undefined, app)
       // While a Safe is being read, its count and conflicts may be about to change, so they wait (its mark spins).
       const reading = loadingRow(r) && r !== S.current
@@ -2479,7 +2525,7 @@ function batchView() {
         <td>${chainChip(r.tx.chainId)}</td>
         <td><span class="safe-cell">${safeAddr(r.tx.chainId, r.tx.safe, b.labels, app)}<span class="muted mono nonce" data-tip="The Safe nonce this transaction is signed for">nonce ${r.tx.nonce}</span></span></td>
         <td class="grow-cell">
-          ${reading && st.kind !== 'unknown' ? nothing : r === S.current && r.phase ? html`<i class="small">${r.phase}…</i>` : st.kind === 'collecting' ? sigCount(r, st) : st.kind === 'ready' ? readyCell(r, st)
+          ${reading && st.kind !== 'unknown' ? nothing : r === S.current && r.phase ? html`<i class="small">${r.phase}…</i>` : st.kind === 'collecting' ? sigCount(r, st) : st.kind === 'ready' ? readyCell(r, st, own)
           : st.kind === 'executed' ? nothing : r.execHash ? html`<i class="small muted">${st.text}</i>` : html`<span class=${KIND_CLASS[st.kind]} data-tip=${st.detail ?? nothing}>${st.text}</span>`}
           ${conflict ? html`<span class="small warn aside" role="img" aria-label=${conflictText} data-tip=${conflictText}>⚠</span>` : nothing}
           ${S.account && r.unconfirmed?.[S.account.toLowerCase()] ? html`<div class="small"><span class="warn">Your approval isn't confirmed: ${r.unconfirmed[S.account.toLowerCase()]}.</span>

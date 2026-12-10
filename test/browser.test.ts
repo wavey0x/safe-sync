@@ -177,10 +177,10 @@ test.skipIf(!enabled)('signatures by link: composed without the service, signed 
   await opener.go(a0.signed)
   await counts(opener, ['1/2', '1/2', '1/3'])
   await opener.go(a1.signed)
-  await counts(opener, ['ready to execute', 'ready to execute', '2/3'])
+  await counts(opener, ['2/2', '2/2', '2/3'])
   expect(await opener.js("return document.querySelectorAll('.signers .signer').length")).toBe(2)
   const coordinator = await merge(a0.signed, a1.signed)
-  await counts(coordinator, ['ready to execute', 'ready to execute', '2/3'])
+  await counts(coordinator, ['2/2', '2/2', '2/3'])
   // Another batch's link is turned away.
   const other: Batch = { ...batch, txs: batch.txs.slice(0, 2) }
   await openPaste(coordinator)
@@ -193,7 +193,7 @@ test.skipIf(!enabled)('signatures by link: composed without the service, signed 
   const executor = await chrome.page()
   await executor.go(merged)
   await executor.until("document.querySelectorAll('.signers .signer').length === 2", 'the merged link\'s signatures')
-  await counts(executor, ['ready to execute', 'ready to execute', '2/3'])
+  await counts(executor, ['2/2', '2/2', '2/3'])
 
   // Only the two Safes at their threshold execute, by an account that owns neither.
   await connect(executor, EXECUTOR)
@@ -245,7 +245,8 @@ test.skipIf(!enabled)('approvals on-chain: per-chain counts from each Safe, noth
   const p1 = await chrome.page()
   await p1.go(link)
   await connect(p1, A1)
-  await counts(p1, ['Execute', '1/2'])
+  await counts(p1, ['2/2', '1/2'])
+  await p1.until(p1.button('Execute'), 'the ready row\'s Execute')
   await anvil(TWO, 'evm_setAutomine', [false])
   await p1.click('Approve 1')
   await p1.until(`/confirming/.test(document.body.innerText)`, 'the approval sent')
@@ -812,7 +813,8 @@ test.skipIf(!enabled)('equal participants: each address bar holds every signatur
     await slow.js(`document.querySelectorAll('button').forEach(b => { if (b.textContent.trim() === 'Pause') b.click() })`)
     const combined = await copyLinkOf(slow)
     await delayed.release()
-    await counts(slow, ['Execute', '1/3'])
+    await counts(slow, ['2/2', '1/3'])
+    await slow.until(slow.button('Execute'), 'the ready row\'s Execute')
     expect(await here(slow)).toBe(combined)
   } finally { await slow.cdp('Fetch.disable') }
 
@@ -838,10 +840,28 @@ test.skipIf(!enabled)('equal participants: each address bar holds every signatur
   await alice.js('history.back()')
   await alice.until(`location.href === 'about:blank'`, 'Back')
   // A browser that has seen none of it opens the link as it is.
+  // Until its Safes are read, a link holding signatures could be fully signed or not: no steps yet, and no Sign.
   const clean = await chrome.page()
+  const reading = await holdRpc(clean, sb.rpc[THREE])
   await clean.go(all)
-  await counts(clean, ['ready to execute', 'ready to execute'])
+  await clean.until(`/Reading 1 of 2 Safes/.test(document.body.innerText)`, 'one Safe still being read')
+  expect(await clean.js(`return !!document.querySelector('.flow') || [...document.querySelectorAll('button')].some(b => b.textContent.trim().startsWith('Sign'))`)).toBe(false)
+  await reading.release()
+  // Every Safe at its threshold: each keeps its count, and the card's steps are Connect and Execute, the link a tool beside them.
+  await counts(clean, ['2/2', '3/3'])
   expect(await here(clean)).toBe(all)
+  const steps = `[...document.querySelectorAll('.card.sticky .flow-step')].map(s => s.querySelector('.step-n').textContent + ' ' + s.className.split(' ').pop() + ' ' + s.querySelector('.step-label').textContent)`
+  const acts = `[...document.querySelectorAll('.card.sticky .flow-act button, .card.sticky .flow-tools button')].map(b => (b.textContent.trim() || b.getAttribute('aria-label')) + (b.disabled ? ' (off)' : '') + (b.classList.contains('glint') ? ' (lit)' : ''))`
+  expect(await clean.js(`return ${steps}`)).toEqual(['1 now Connect', '2 todo Execute'])
+  expect(await clean.js(`return ${acts}`)).toEqual(['Connect wallet (lit)', 'Execute (off)', 'Copy link', 'Copy signatures'])
+  // Connected, by any account: Execute stands for both Safes, each on its own network; each row keeps its own too.
+  await connect(clean, EXECUTOR)
+  await clean.until(`${clean.button('Execute 2')}`, 'Execute 2')
+  expect(await clean.js(`return ${steps}`)).toEqual(['✓ done Connect', '2 now Execute'])
+  expect(await clean.js(`return ${acts}.slice(1)`)).toEqual(['Execute 2 (lit)', 'Copy link', 'Copy signatures'])
+  await counts(clean, ['2/2', '3/3'])
+  expect(await clean.js(`return document.querySelectorAll('table.list button.exec').length`)).toBe(2)
+  expect(await clean.text()).not.toContain('Queue all executions')
 
   // With the third chain unreachable, a device keeps Alice's signature there waiting for its owner check: it stays in the
   // address bar and in what it copies, and counts once the chain reads again, without adding the link again.
@@ -931,7 +951,9 @@ test.skipIf(!enabled)('paste waits for owner reads without blocking a peer link 
     await p.js(`document.querySelector('button[aria-label="Add signatures"]').click()`)
     await p.until(`!document.querySelector('${field}')`, 'the field closed')
     // No button to read the Safes again: each row has its own, and coming back to the tab after a while reads them all.
-    expect(await p.js(`return [...document.querySelectorAll('.signature-panel button:not(.tap)')].map(b => b.getAttribute('aria-label'))`)).toEqual(['Copy link', 'Copy signatures'])
+    expect(await p.js(`return [...document.querySelectorAll('.signature-panel button[aria-label]:not(.tap)')].map(b => b.getAttribute('aria-label'))`)).toEqual(['Copy link', 'Copy signatures'])
+    // Its one Safe now has both signatures: executing is the step, and its row has no Execute of its own.
+    expect(await p.js(`return [[...document.querySelectorAll('.card.sticky .step-label')].map(e => e.textContent), document.querySelectorAll('table.list button.exec').length]`)).toEqual([['Connect', 'Execute'], 0])
     expect(await p.js(`return [...document.querySelectorAll('.signed-head button:not(.tap)')].map(b => b.getAttribute('aria-label'))`)).toEqual(['Add signatures'])
     expect(await p.js(`return [...document.querySelectorAll('.signature-copy button')].map(b => b.dataset.tip)`)).toEqual(['Copy link with signatures', 'Copy signatures only'])
     // Both signers head the Safes, with no wallet connected to mark either as the reader's own.

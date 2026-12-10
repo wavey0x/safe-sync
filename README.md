@@ -69,7 +69,8 @@ Transaction Service, so Safe{Wallet} shows them too.
 ### 5. Execute, and every chain matches
 
 Once a Safe has enough signatures, anyone can execute it: **Execute** on its row, or **Queue all
-executions**. The wallet confirms them one at a time, and a chain where it's short of gas is left out.
+executions**. Its count stays on the row, in green. The wallet confirms them one at a time, and a chain
+where it's short of gas is left out.
 Open the Safe again afterwards and the amber is gone: the same owners and threshold everywhere.
 
 <picture>
@@ -103,9 +104,13 @@ approvals independently of the Safe service.
   its link is sent. The last step stays marked until the link is copied, a visit later too, and leaving the
   page first asks. Send it in a private chat if the batch is to stay private.
 
+  Once every Safe has the signatures it needs, the steps are connect and **Execute**, which runs each
+  Safe in turn, with the link's icons beside them. Which steps to show waits until the Safes are read,
+  since a link holding signatures may or may not be complete.
+
   The addresses that have signed so far head the list of Safes, each Safe's row has its own count, and
-  **Add signatures** (the + beside the addresses) takes a link or raw signature someone sent you: the app checks it, merges what's new and says what it did (**✓ 1
-  signature added**, nothing new, or why not). Opening a signed link does the same: the browser keeps every
+  **Add signatures** (the + beside the addresses) takes a link or raw signature someone sent you: the app
+  checks it, merges what's new and says what it did (**✓ 1 signature added**, nothing new, or why not). Opening a signed link does the same: the browser keeps every
   signature it has seen for a transaction, so opening each signer's link in turn is enough to execute. A link
   or signature for another batch is refused, and a link holding another transaction for a nonce this batch
   uses, a replacement, is named as that. You can do this without a wallet, in any order. **Copy signature**
