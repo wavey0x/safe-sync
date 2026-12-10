@@ -5,9 +5,6 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { createWalletClient, encodeFunctionData, getAddress, http, parseAbi, publicActions, type Address, type Hex } from 'viem'
 import { build } from '../scripts/build'
-import { mkdtempSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { batchId, decodeBatch, encodeBatch, execData, normalizeSig, pack, packMultiSend, parseActions, prepareTarget, readSafe, safeTxHash, short, walletTypedData, type Batch, type Tx } from '../src/safe'
 import { approveData, encodeSigs, fileText } from '../src/sharing'
 import { startChrome, type Page } from './chrome'
@@ -639,6 +636,24 @@ test.skipIf(!enabled)("composing: Review decodes the draft's calls by itself how
   await p.go(app)
   await p.click('Continue with 3 Safes')
   await p.click('Build transaction')
+  // The payload's ⓘ says where to make the file, with a guide the pointer can reach before the tooltip goes.
+  const over = (sel: string) => p.js(`document.querySelector(${JSON.stringify(sel)}).dispatchEvent(new PointerEvent('pointerover', { bubbles: true }))`)
+  const tipOn = () => p.js(`return document.querySelector('.tip').classList.contains('on')`)
+  await over('.payload-label .info')
+  expect(await p.js(`const t = document.querySelector('.tip'); return [t.querySelector('a')?.href, /New transaction/.test(t.innerText)]`))
+    .toEqual(['https://help.safe.global/en/articles/40841-transaction-builder', true])
+  await over('.choice-label')
+  expect(await tipOn()).toBe(true) // on its way to the link
+  await over('.tip a')
+  await p.js('await new Promise(r => setTimeout(r, 600))')
+  expect(await tipOn()).toBe(true) // on the link, it stays
+  await over('.choice-label')
+  await p.until(`!document.querySelector('.tip').classList.contains('on')`, 'the tooltip gone once the pointer leaves it')
+  // A tooltip without a link goes at once.
+  await over('.signing .seg')
+  expect(await tipOn()).toBe(true)
+  await over('.choice-label')
+  expect(await tipOn()).toBe(false)
   const source = JSON.stringify({ transactions: [{ to: MULTISEND, value: '0', data }] })
   const field = 'textarea[aria-label="Transaction to copy"]'
   expect(await p.js(`return !!(document.querySelector('.signing').compareDocumentPosition(document.querySelector(${JSON.stringify(field)})) & Node.DOCUMENT_POSITION_FOLLOWING)`)).toBe(true)
@@ -1005,11 +1020,10 @@ test.skipIf(!enabled)('paste waits for owner reads without blocking a peer link 
 const dropFile = (p: Page, name: string, text: string, over = false) => p.js(`const dataTransfer = new DataTransfer(); dataTransfer.items.add(new File([${JSON.stringify(text)}], ${JSON.stringify(name)}, { type: 'text/plain' }))
   for (const type of ${JSON.stringify(over ? ['dragenter', 'dragover'] : ['dragenter', 'dragover', 'drop'])}) window.dispatchEvent(new DragEvent(type, { dataTransfer, bubbles: true, cancelable: true }))`)
 
-test.skipIf(!enabled)('a batch too long to paste travels as a file: saved from its icon, opened by choosing or dropping it, and its signatures added by dropping it on the same batch', async () => {
+test.skipIf(!enabled)('a batch too long to paste travels as a file: saved from its icon, opened by dropping it, and its signatures added by dropping it on the same batch', async () => {
   // Calldata no link can shorten: random bytes, sent to an account. Far more than one chat message, or this address bar, holds.
   const data = `0x${Array.from(crypto.getRandomValues(new Uint8Array(60_000)), b => b.toString(16).padStart(2, '0')).join('')}` as Hex
   const batch: Batch = { title: 'Long', created: Date.now(), txs: [{ ...(await noop(TWO, A0.address)), data }], labels: {}, src: { mode: 'replicate' }, signing: 'link' }
-  const dir = mkdtempSync(join(tmpdir(), 'safe-sync-files-')), file = (name: string, text: string) => (writeFileSync(join(dir, name), text), join(dir, name))
   const url = `${app}#${await encodeBatch(batch)}`
   expect(url.length).toBeGreaterThan(65_536)
   const fresh = async (noSignatureStorage = false) => {
@@ -1032,10 +1046,10 @@ test.skipIf(!enabled)('a batch too long to paste travels as a file: saved from i
     return p.js('const f = { name: window.__savedAs, text: window.__saved }; window.__saved = window.__savedAs = undefined; return f')
   }
 
-  // Chosen with Open a batch file, whose icon says what it takes: the file Safe Sync saves, or the link in any text file.
+  // Dropped on the page: the file Safe Sync saves, or the link in any text file. The Safe page has no file picker.
   const signer = await fresh(true)
-  expect(await signer.js(`return document.querySelector('.file-option').dataset.tip`)).toContain('any text file holding a Safe Sync link')
-  await signer.upload('input[type=file]', file('by-hand.txt', `Please sign:\n${url}\n`))
+  expect(await signer.js(`return document.querySelectorAll('input[type=file]').length`)).toBe(0)
+  await dropFile(signer, 'by-hand.txt', `Please sign:\n${url}\n`)
   await opened(signer, '0/2')
   expect(await here(signer)).toBe(app) // too long for this address bar: Copy link says so, and still copies it whole
   expect(await signer.js(`return document.querySelector('button[aria-label="Copy link"]').dataset.tip`)).toContain("address bar can't hold")

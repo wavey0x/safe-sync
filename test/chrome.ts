@@ -64,12 +64,7 @@ export async function startChrome(path: string) {
       return js('const t = window.__copied; window.__copied = undefined; return t')
     }
     const type = (selector: string, value: string) => js(`const el = document.querySelector(${JSON.stringify(selector)}); el.value = ${JSON.stringify(value)}; el.dispatchEvent(new Event('input'))`)
-    /** Chooses a file in the file input `selector`, as a person would. */
-    async function upload(selector: string, path: string) {
-      const { root } = await cdp('DOM.getDocument'), { nodeId } = await cdp('DOM.querySelector', { nodeId: root.nodeId, selector })
-      await cdp('DOM.setFileInputFiles', { nodeId, files: [path] })
-    }
-    return { context: browserContextId, cdp, on, js, text, until, go, button, click, copied, type, upload }
+    return { context: browserContextId, cdp, on, js, text, until, go, button, click, copied, type }
   }
   return { page, stop: () => { ws.close(); proc.kill(); rmSync(profile, { recursive: true, force: true }) } }
 }

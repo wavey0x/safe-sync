@@ -131,11 +131,6 @@ details summary { cursor: pointer; color: var(--muted); font-size: 12px; }
 .p-safes { display: grid; gap: 6px; padding-bottom: 12px; border-bottom: 1px solid var(--line); } /* the proposers page's Safes */
 .chip.off { opacity: .55; } .chip.off .logo { filter: grayscale(1); } /* a chain without a Safe service: no proposers there */
 .chip .spin { width: 9px; height: 9px; border-width: 1.5px; vertical-align: -1px; }
-/* Open a batch file: a quiet link-like label beside Continue, its file input kept in the tab order (sr-only) */
-.file-option { display: inline-flex; align-items: center; min-height: 36px; padding: 0 6px; color: var(--muted); cursor: pointer;
-  text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; }
-.file-option:hover { color: var(--fg); text-decoration-color: currentColor; }
-.file-option:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; color: var(--fg); }
 /* Action: what the batch does and how its signatures are collected, two rows of three choices, their names in a column
    and the choices in line with each other. On a phone each name sits above its row. */
 .choices { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: center; gap: 10px 20px; }
@@ -155,7 +150,6 @@ details summary { cursor: pointer; color: var(--muted); font-size: 12px; }
   .payload-label { padding-top: 0; }
   .choices .seg { white-space: normal; padding: 6px 8px; flex-direction: column; gap: 3px; }
 }
-@media (pointer: coarse) { .file-option { min-height: 40px; } }
 @media (max-width: 520px) {
   .proposer { grid-template-columns: max-content minmax(0, 1fr); grid-template-areas: 'addr who' '. where' '. act'; }
   .proposer .actions { justify-content: flex-start; margin-left: -8px; }
@@ -243,6 +237,9 @@ button:disabled:has(.spin) { opacity: .75; cursor: progress; }
   overflow-wrap: anywhere; box-shadow: 0 6px 20px rgba(0,0,0,.22); pointer-events: none; visibility: hidden; }
 .tip.on { visibility: visible; }
 .tip.lines { white-space: pre-line; max-width: min(380px, calc(100vw - 16px)); }
+/* A tooltip with a link takes the pointer, so the link can be clicked */
+.tip.interactive { pointer-events: auto; }
+.tip a { color: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 2px; }
 /* Addresses and hashes: monospace, in full on one line when the viewport allows */
 .tip.mono { max-width: calc(100vw - 16px); font: 500 11.5px/1.45 var(--mono); letter-spacing: -.01em; }
 /* A small pointer toward the element, drawn as a rotated square in the tooltip's own colours */
@@ -302,7 +299,6 @@ tr.details td { background: var(--bg); cursor: auto; }
 .info { display: inline-flex; vertical-align: -2px; margin-left: 4px; color: var(--muted); border-radius: 50%; cursor: help; }
 .info:hover, .info:focus-visible { color: var(--fg); } .info .share-icon { width: 13px; height: 13px; }
 .method { white-space: nowrap; }
-.file-option .share-icon { width: 13px; height: 13px; margin-left: 5px; }
 /* A file dragged over the page: the whole page takes it */
 .drop-over { position: fixed; inset: 0; z-index: 40; display: grid; place-items: center; pointer-events: none;
   background: color-mix(in srgb, var(--bg) 82%, transparent); box-shadow: inset 0 0 0 3px var(--accent); }

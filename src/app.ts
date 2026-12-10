@@ -147,15 +147,21 @@ const update = () => {
 // table can't clip it, and kept in step with its element across re-renders.
 const tip = Object.assign(document.createElement('div'), { className: 'tip', role: 'tooltip' })
 document.documentElement.append(tip)
-let tipFor: Element | null = null
+let tipFor: Element | null = null, tipHide = 0
 function showTip(el: Element | null) {
   tipFor = el?.isConnected ? el : null
-  const text = tipFor?.getAttribute('data-tip')
+  const text = tipFor?.getAttribute('data-tip'), href = tipFor?.getAttribute('data-tip-href')
   tip.classList.toggle('on', !!text)
   if (!tipFor || !text) return
-  tip.textContent = text
+  // Rebuilt only when it changes, so a re-render doesn't swap the link out from under the pointer.
+  const key = `${text}\n${href ?? ''}`
+  if (tip.dataset.key !== key) {
+    tip.dataset.key = key; tip.textContent = text
+    if (href) tip.append('\n', Object.assign(document.createElement('a'), { href, target: '_blank', rel: 'noopener noreferrer', textContent: tipFor.getAttribute('data-tip-more') ?? 'More' }))
+  }
   tip.classList.toggle('mono', /^0x[0-9a-f]+$/i.test(text)) // addresses and hashes, in full on one line
-  tip.classList.toggle('lines', text.includes('\n')) // a tooltip written in lines keeps them
+  tip.classList.toggle('lines', text.includes('\n') || !!href) // a tooltip written in lines keeps them
+  tip.classList.toggle('interactive', !!href)
   const a = tipFor.getBoundingClientRect(), t = tip.getBoundingClientRect(), above = a.top - t.height - 8
   const left = Math.min(Math.max(8, a.left + a.width / 2 - t.width / 2), innerWidth - t.width - 8)
   tip.style.left = `${left}px`
@@ -165,10 +171,20 @@ function showTip(el: Element | null) {
   tip.style.setProperty('--pointer', `${Math.min(Math.max(10, a.left + a.width / 2 - left), t.width - 10)}px`)
 }
 const tipTarget = (e: Event) => (e.target instanceof Element ? e.target.closest('[data-tip]') : null)
-document.addEventListener('pointerover', e => showTip(tipTarget(e)))
+const inTip = (n: EventTarget | null) => n instanceof Node && tip.contains(n)
+/** A tooltip with a link waits a moment as the pointer leaves, long enough to reach the link; on it, it stays. */
+function leaveTip() {
+  if (!tip.classList.contains('interactive')) return showTip(null)
+  clearTimeout(tipHide); tipHide = window.setTimeout(() => showTip(null), 400)
+}
+document.addEventListener('pointerover', e => {
+  if (inTip(e.target)) return clearTimeout(tipHide)
+  const el = tipTarget(e)
+  if (el) { clearTimeout(tipHide); showTip(el) } else if (tipFor) leaveTip()
+})
 document.addEventListener('pointerout', e => { if (!e.relatedTarget) showTip(null) })
-document.addEventListener('focusin', e => showTip(tipTarget(e)))
-document.addEventListener('focusout', () => showTip(null))
+document.addEventListener('focusin', e => { if (!inTip(e.target)) showTip(tipTarget(e)) })
+document.addEventListener('focusout', e => { if (!inTip(e.relatedTarget)) showTip(null) }) // clicking its link keeps it
 addEventListener('scroll', () => showTip(null), true)
 
 /** The user's overrides replace each chain's defaults from now on, and are kept in this browser. */
@@ -626,7 +642,7 @@ async function shortest(b: Batch, encoded: string): Promise<string> {
 /** Longer than this, a link doesn't fit one Telegram message (other chats allow more, or less): it's offered as a file too. */
 const MAX_MESSAGE = 4096
 const LONG_TIP = 'Save as file. The link is too long for one chat message; the file opens when dropped on Safe Sync.'
-/** The link as a text file. A file is only a link too long to paste: choosing or dropping it opens it like the link. */
+/** The link as a text file. A file is only a link too long to paste: dropping it on the page opens it like the link. */
 function saveFile(url: string, id: string) {
   const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([fileText(url)], { type: 'text/plain' })), download: `safe-sync-${id}.txt` })
   a.click()
@@ -1106,16 +1122,8 @@ function receivePaste(e: ClipboardEvent) {
   S.pasted = text
   void pasteSigned()
 }
-/** A file chosen in a file input: its text, within what a batch file can be. */
-async function chosenText(e: Event): Promise<string | undefined> {
-  const input = e.target as HTMLInputElement, f = input.files?.[0]
-  input.value = ''
-  if (!f) return
-  if (f.size > MAX_FILE) throw new Error('That file is too large to be a Safe Sync batch')
-  return f.text()
-}
 /**
- * A batch file's text, chosen or dropped: its batch opens. When that's the link batch already on screen, its signatures
+ * A batch file's text, dropped on the page: its batch opens. When that's the link batch already on screen, its signatures
  * are added instead, as if its link were pasted.
  */
 async function openText(text: string) {
@@ -1133,14 +1141,7 @@ function fileProblem(e: unknown) {
   if (S.mode === 'batch' && S.batch) S.notice = msg(e); else S.errors = [msg(e)]
   update()
 }
-/** A batch file chosen with Open a batch file. */
-async function openFile(e: Event) {
-  try {
-    const t = await chosenText(e)
-    if (t) await openText(t)
-  } catch (err) { fileProblem(err) }
-}
-// A batch file dropped anywhere on the page opens too. Only files: dragged text and links stay the browser's own.
+// A batch file dropped anywhere on the page opens. Only files: dragged text and links stay the browser's own.
 const dragsFile = (e: DragEvent) => !!e.dataTransfer && [...e.dataTransfer.types].includes('Files')
 let dragDepth = 0
 function dragging(on: boolean) {
@@ -1911,9 +1912,8 @@ function ownersEditor() {
 const PAYLOAD_TIP = `Transaction Builder JSON, as Safe{Wallet}'s Transaction Builder saves it:
 {"transactions": [{"to": "0x…", "value": "0", "data": "0x…"}]}
 
-Each call has to, value in wei, and data, or contractMethod with contractInputsValues. With both, they must match.
-meta.createdFromSafeAddress, if there: that Safe's address stands for each Safe's own.
-chainId is ignored: the calls go to every selected Safe, as one transaction. No delegatecalls.`
+To make one, open Transaction Builder from New transaction in Safe{Wallet}, add the calls, and download the batch. A script can write the same file.`
+const PAYLOAD_GUIDE = { href: 'https://help.safe.global/en/articles/40841-transaction-builder', text: 'Transaction Builder guide ↗' }
 
 /** Build transaction's third row: what to repeat on every Safe. */
 function replicateEditor() {
@@ -1921,7 +1921,7 @@ function replicateEditor() {
   const service = S.d.signing === 'service'
   const placeholder = service ? 'Safe{Wallet} transaction link, or Transaction Builder JSON' : 'Transaction Builder JSON'
   return html`
-    <span class="choice-label payload-label">Payload${info(service ? `${PAYLOAD_TIP}\n\nOr a Safe{Wallet} transaction link, looked up in the Safe API.` : PAYLOAD_TIP)}</span>
+    <span class="choice-label payload-label">Payload${info(PAYLOAD_TIP, PAYLOAD_GUIDE)}</span>
     <div class="payload">
       <textarea rows="3" spellcheck="false" aria-label="Transaction to copy" placeholder=${placeholder}
         .value=${live(S.d.source)} @input=${(e: any) => { S.d.source = e.target.value; S.lines = ''; edited(); loadSource() }}></textarea>
@@ -2027,11 +2027,10 @@ const errorList = () => (S.errors.length ? html`<div class="errors">${S.errors.m
 
 function safeStage() {
   const n = selected().length
-  // A saved batch already has its Safes, calls and approval method: opening one needs no Safe selected.
   return html`<section class="card">
     ${safesBody()}
     ${errorList()}
-    ${footer(0, html`<label class="file-option" data-tip="A file saved from Safe Sync, or any text file holding a Safe Sync link. Dropping it anywhere on the page opens it too.">Open a batch file${shareIcon('info')}<input class="sr-only" type="file" accept=".txt,text/plain" @change=${(e: Event) => void openFile(e)}></label>
+    ${footer(0, html`
       ${!n && S.looking.size ? waitButton('Searching every chain…')
       : html`<button class="primary" ?disabled=${!n} @click=${() => goTo(2)}>Continue${n ? ` with ${plural(n, 'Safe')}` : ''}</button>`}`)}
   </section>`
@@ -2346,7 +2345,8 @@ function shareIcon(name: keyof typeof shareIconPaths) {
   return html`<svg class="share-icon" viewBox="0 0 24 24" aria-hidden="true"><path d=${shareIconPaths[name]}/></svg>`
 }
 /** What's worth knowing but not worth a sentence on the page: an icon, the sentence in its tooltip. */
-const info = (tip: string) => html`<span class="info" tabindex="0" role="img" aria-label=${tip} data-tip=${tip}>${shareIcon('info')}</span>`
+const info = (tip: string, more?: { href: string; text: string }) => html`<span class="info" tabindex="0" role="img" aria-label=${tip}
+  data-tip=${tip} data-tip-href=${more?.href ?? nothing} data-tip-more=${more?.text ?? nothing}>${shareIcon('info')}</span>`
 
 type StepAt = 'todo' | 'now' | 'done'
 /** A step's number, a check once it's done. */
@@ -2802,7 +2802,7 @@ function route() {
   if (S.mode === 'batch') { opened++; stop() } // whatever was running for the batch shown stops with it
   if (h.startsWith('proposers')) return void openProposers(h)
   if (h) return void openBatch(h)
-  S.mode = 'compose'; S.errors = file ? ['Open your saved batch file again to resume.'] : []
+  S.mode = 'compose'; S.errors = file ? ['Drop your saved batch file on the page again to resume.'] : []
   S.stage = ([1, 2, 3].includes(history.state?.stage) ? history.state.stage : 1) as Stage
   update()
   Promise.all([S.found.length ? null : lookupAll(), restoreSource()]).then(resume)
