@@ -544,7 +544,7 @@ test.skipIf(!enabled)("what used a nonce, from the Safe's own events: a failure 
   const w = wallet(EXECUTOR, chainId)
   const rc = await w.waitForTransactionReceipt({ hash: await w.writeContract({ address: safe, abi: SAFE_ABI, functionName: 'execTransaction', args: [...failing, signatures], chain: null }) })
   expect(executionOutcome(rc, safe, failed)).toBe('failure')
-  expect(await executedAt(chainId, safe, nonce, 0)).toEqual({ hash: failed, ok: false })
+  expect(await executedAt(chainId, safe, nonce, 0)).toEqual({ hash: failed, ok: false, tx: rc.transactionHash })
 
   // A delegatecall whose code emits the Safe's own ExecutionFailure for this very hash, from inside the Safe's frame.
   const forger = '0x00000000000000000000000000000000000f0a9e' as Address

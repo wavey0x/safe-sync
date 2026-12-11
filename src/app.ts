@@ -30,7 +30,7 @@ type Row = {
   owners?: Address[]; threshold?: number; chainNonce?: number
   last?: { owners: Address[]; threshold: number } // the last read that succeeded: shown after a failed one, never counted
   reads?: number // reads started: an older one that answers late doesn't overwrite a newer one
-  svc: 'loading' | 'ok' | 'none' | 'error' | 'off'; proposed: boolean; svcExecuted?: boolean; readAt: number // off: a link or on-chain batch
+  svc: 'loading' | 'ok' | 'none' | 'error' | 'off'; proposed: boolean; svcExecuted?: boolean; svcExecTx?: Hex; readAt: number // off: a link or on-chain batch
   approving?: Record<string, Hex> // on-chain approvals sent from this browser and not yet confirmed: owner (lowercase) → transaction
   unconfirmed?: Record<string, string> // of those, the ones the chain couldn't confirm yet (owner → why): still held, never sent twice
   unsaved?: boolean // this browser couldn't store its signatures: they're only in this page, and in any signed link copied from it
@@ -853,7 +853,7 @@ async function readService(r: Row) {
     const t = all.find(x => x.safeTxHash.toLowerCase() === r.hash.toLowerCase()) ?? await svc.getTx(r.tx.chainId, r.hash)
     // Anyone can post an unsigned proposal, so only a trusted (or executed) competitor counts.
     r.others = all.filter(x => x !== t && (x.trusted || x.isExecuted)).map(x => ({ safeTxHash: x.safeTxHash, isExecuted: x.isExecuted }))
-    r.proposed = !!t; r.trusted = t?.trusted; r.svcExecuted = !!t?.isExecuted && t.isSuccessful !== false; r.readAt = Date.now(); r.svc = 'ok'
+    r.proposed = !!t; r.trusted = t?.trusted; r.svcExecuted = !!t?.isExecuted && t.isSuccessful !== false; r.svcExecTx = (r.svcExecuted && t?.transactionHash) || undefined; r.readAt = Date.now(); r.svc = 'ok'
     r.proposer = t?.proposedByDelegate ?? undefined
     // The service is the truth: a local signature counts as uploaded only if the service has it
     // (a proposal can be deleted in Safe{Wallet}; an upload can fail after the device signed).
@@ -2268,6 +2268,29 @@ const composeView = () => html`${stageBar(S.stage)}${S.stage === 1 ? safeStage()
  * ring is yours but not in the Safe service yet (yellow: the upload failed), ! is a problem, a thin spinner still
  * loading. The details are in each mark's tooltip.
  */
+/** The transaction that executed a Safe's row, when known: sent from this page, or read from its events or the service. */
+function execTx(r: Row): Hex | undefined {
+  if (r.execOk && r.execHash) return r.execHash
+  if (r.executedAs?.ok && r.executedAs.hash.toLowerCase() === r.hash.toLowerCase()) return r.executedAs.tx
+  return r.svcExecTx
+}
+/** That transaction in the chain's explorer; on a chain without one, its hash to copy. */
+function txLink(r: Row) {
+  const tx = execTx(r), explorer = chainOf(r.tx.chainId)?.explorer
+  if (!tx) return nothing
+  return explorer
+    ? html`<a class="tx-link" data-tx=${tx} data-tip=${tx} href=${`${explorer}/tx/${tx}`} target="_blank" rel="noopener" @click=${(e: Event) => e.stopPropagation()}>View transaction ↗</a>`
+    : html`<span class="tx-link" data-tx=${tx}><span class="mono" data-tip=${tx}>${short(tx)}</span>${copyButton(tx, 'Copy transaction hash')}</span>`
+}
+/** Every Safe executed: one check, drawn once, and nothing left to connect, sign or share. One Safe links its transaction here; several, on their rows. */
+function executedView() {
+  const one = S.rows.length === 1
+  return html`<div class="executed" role="status">
+    <svg class="big-check" viewBox="0 0 52 52" aria-hidden="true"><circle cx="26" cy="26" r="24"/><path d="M15 27l7 7 15-15"/></svg>
+    <div class="stack"><b>${one ? 'Executed' : `Executed all ${S.rows.length}`}</b>${one ? txLink(S.rows[0]) : nothing}</div>
+  </div>`
+}
+
 function icon(r: Row, st: ReturnType<typeof status>) {
   if (r === S.current) return mark('now', r.phase ?? 'Working on this Safe')
   if (st.kind === 'executed') return mark('done', 'Executed', '✓') // done for everyone, whoever signed
@@ -2508,12 +2531,11 @@ function progressView() {
   }
   // Fully signed: executing is what's left, for anyone with a wallet and gas. The step stands for every Safe that can go
   // now; one at a time, each on its own network.
-  const allExecuted = S.rows.every(r => status(r).kind === 'executed')
-  const exec: ExecFlow | undefined = !execStep ? undefined : {
+  const allExecuted = executed > 0 && executed === S.rows.length
+  const exec: ExecFlow | undefined = !execStep || allExecuted ? undefined : {
     connect: S.account ? 'done' : 'now',
-    execute: allExecuted ? 'done' : S.account ? 'now' : 'todo',
-    action: allExecuted ? html`<span class="done-msg">${S.rows.length > 1 ? `Executed all ${S.rows.length}` : 'Executed'}</span>`
-      : !S.account ? html`<button disabled>Execute</button>`
+    execute: S.account ? 'now' : 'todo',
+    action: !S.account ? html`<button disabled>Execute</button>`
       : S.executing ? html`${busyLine('Executing…')}<button @click=${() => stop()}>Stop</button>`
       : !queueable.length && S.rows.some(r => r.execHash) ? busyLine('Executing…')
       : html`<button class=${queueable.length && !busy ? 'glint' : nothing} ?disabled=${!queueable.length || busy}
@@ -2521,7 +2543,7 @@ function progressView() {
           @click=${() => queueExecutions(queueable)}>${S.waiting ? 'Waiting for wallet…' : `Execute${queueable.length > 1 ? ` ${queueable.length}` : ''}`}</button>${executed ? html`<span class="muted small">Executed ${executed} of ${S.rows.length}</span>` : nothing}`,
   }
   return html`
-  ${flow ? signaturePanel(remaining > 0, flow) : exec ? signaturePanel(false, undefined, exec) : html`
+  ${allExecuted ? executedView() : flow ? signaturePanel(remaining > 0, flow) : exec ? signaturePanel(false, undefined, exec) : html`
     ${!S.account ? html`<div>${walletButton('card')}</div>`
     : S.signing ? html`<div class="row"><b class="grow">${working} ${Math.min(done + 1, yours.length)} of ${yours.length}</b><button @click=${() => stop()}>Pause</button></div>
       ${bar}
@@ -2538,7 +2560,7 @@ function progressView() {
     : undecided ? nothing
     : html`<div class="muted">${involved ? `Nothing left for you to ${sign}` : 'Not an owner of these Safes'}</div>`}
     ${mode === 'link' ? signaturePanel(remaining > 0) : nothing}`}
-  ${mode !== 'link' || waitText || (!exec && (executed || queueable.length || S.executing)) ? html`<div class="row small">
+  ${!allExecuted && (mode !== 'link' || waitText || (!exec && (executed || queueable.length || S.executing))) ? html`<div class="row small">
     <div class="grow stack">
       ${waitText ? busyLine(waitText) : nothing}
       ${(mode !== 'link' || executed) && !exec ? html`<span class="muted">Executed ${executed} of ${S.rows.length}</span>` : nothing}
@@ -2586,7 +2608,7 @@ function batchView() {
         <td><span class="safe-cell">${safeAddr(r.tx.chainId, r.tx.safe, b.labels, app)}<span class="muted mono nonce" data-tip="The Safe nonce this transaction is signed for">nonce ${r.tx.nonce}</span></span></td>
         <td class="grow-cell">
           ${reading && st.kind !== 'unknown' ? nothing : r === S.current && r.phase ? html`<i class="small">${r.phase}…</i>` : st.kind === 'collecting' ? sigCount(r, st) : st.kind === 'ready' ? readyCell(r, st, own)
-          : st.kind === 'executed' ? nothing : r.execHash ? html`<i class="small muted">${st.text}</i>` : html`<span class=${KIND_CLASS[st.kind]} data-tip=${st.detail ?? nothing}>${st.text}</span>`}
+          : st.kind === 'executed' ? (all.length > 1 ? txLink(r) : nothing) : r.execHash ? html`<i class="small muted">${st.text}</i>` : html`<span class=${KIND_CLASS[st.kind]} data-tip=${st.detail ?? nothing}>${st.text}</span>`}
           ${conflict ? html`<span class="small warn aside" role="img" aria-label=${conflictText} data-tip=${conflictText}>⚠</span>` : nothing}
           ${S.account && r.unconfirmed?.[S.account.toLowerCase()] ? html`<div class="small"><span class="warn">Your approval isn't confirmed: ${r.unconfirmed[S.account.toLowerCase()]}.</span>
             Refresh looks again. <button class="ghost" data-tip="Only if your wallet shows the approval was dropped or replaced: approving again costs gas again" @click=${(e: Event) => { e.stopPropagation(); letGo(r) }}>It was dropped: approve again</button></div>` : nothing}

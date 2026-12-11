@@ -111,7 +111,7 @@ test.skipIf(!enabled)('five owners sign everything through the service, then one
     expect(after.nonce).toBe(tx.nonce + 1)
     expect((await svc.getTx(tx.chainId, hash))!.isExecuted).toBe(true)
     // The chain says the same without the service: this transaction used the nonce, and the next one is unused.
-    expect(await executedAt(tx.chainId, tx.safe, tx.nonce, 0)).toEqual({ hash, ok: true })
+    expect(await executedAt(tx.chainId, tx.safe, tx.nonce, 0)).toEqual({ hash, ok: true, tx: rc.transactionHash })
     expect(await executedAt(tx.chainId, tx.safe, tx.nonce + 1, 0)).toBeUndefined()
   }
   expect(new Set(ready.map(p => p.chainId)).size).toBe(CHAIN_IDS.length - 1) // every chain except Linea, already done

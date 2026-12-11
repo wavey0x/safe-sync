@@ -925,6 +925,21 @@ test.skipIf(!enabled)('equal participants: each address bar holds every signatur
   await refreshRow(offline, THREE)
   await counts(offline, ['1/2', '1/3'])
   expect(await here(offline)).toBe(aliceLink)
+
+  // Executed: one check, nothing left to connect, sign or share, and each row names the transaction that executed it.
+  await clean.click('Execute 2')
+  await clean.until(`document.querySelector('.card.sticky .executed')?.innerText.trim() === 'Executed all 2'`, 'both executed')
+  const finished = `return [document.querySelectorAll('.card.sticky button').length, [...document.querySelectorAll('table.list .tx-link')].map(e => e.dataset.tx)]`
+  const [buttons, sent] = await clean.js(finished) as [number, Hex[]]
+  expect(buttons).toBe(0)
+  expect(sent).toHaveLength(2)
+  for (const [i, chainId] of [TWO, THREE].entries())
+    expect(await wallet(A0, chainId).getTransactionReceipt({ hash: sent[i] })).toMatchObject({ status: 'success', to: sb.team.toLowerCase() })
+  // Opened afresh, with no wallet: the same, read from each Safe's own events.
+  const later = await chrome.page()
+  await later.go(all)
+  await later.until(`document.querySelector('.card.sticky .executed')?.innerText.trim() === 'Executed all 2' && document.querySelectorAll('table.list .tx-link').length === 2`, 'the executions found')
+  expect(await later.js(finished)).toEqual([0, sent])
   expect(sb.service.requests).toEqual([])
 }, 180_000)
 

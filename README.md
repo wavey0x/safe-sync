@@ -70,7 +70,8 @@ Transaction Service, so Safe{Wallet} shows them too.
 
 Once a Safe has enough signatures, anyone can execute it: **Execute** on its row, or **Queue all
 executions**. Its count stays on the row, in green. The wallet confirms them one at a time, and a chain
-where it's short of gas is left out.
+where it's short of gas is left out. Once every Safe has executed, the batch shows one green check and a
+link to each executing transaction, found from the Safe's own events even when the batch ran elsewhere.
 Open the Safe again afterwards and the amber is gone: the same owners and threshold everywhere.
 
 <picture>

@@ -67,7 +67,7 @@ async function list<T>(chainId: number, path: string): Promise<T[]> {
   }
 }
 
-export type ServiceTx = { safe: Address; to: Address; value: string; data: Hex | null; operation: number; nonce: string; safeTxHash: Hex; isExecuted: boolean; isSuccessful?: boolean | null; trusted: boolean; proposedByDelegate: Address | null; confirmations: { owner: Address; signature: Hex }[] }
+export type ServiceTx = { safe: Address; to: Address; value: string; data: Hex | null; operation: number; nonce: string; safeTxHash: Hex; isExecuted: boolean; isSuccessful?: boolean | null; transactionHash?: Hex | null; trusted: boolean; proposedByDelegate: Address | null; confirmations: { owner: Address; signature: Hex }[] }
 
 export async function getTx(chainId: number, hash: Hex): Promise<ServiceTx | null> {
   const res = await api(chainId, `/v2/multisig-transactions/${hash}/`)

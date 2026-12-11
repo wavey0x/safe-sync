@@ -367,8 +367,11 @@ export function executionOutcome(rc: Receipt, safe: Address, hash: Hex): 'succes
 const isExecutionLog = (l: { address: string; topics: readonly Hex[]; data: Hex; removed?: boolean }, safe: Address) =>
   !l.removed && same(l.address, safe) && EXECUTION_TOPICS.includes(l.topics[0]) && (l.topics.length === 2 ? size(l.data) === 32 : l.topics.length === 1 && size(l.data) === 64)
 
-/** What used a nonce: the safeTxHash, and whether the Safe reports it succeeded (ExecutionSuccess) or failed (ExecutionFailure). */
-export type Executed = { hash: Hex; ok: boolean }
+/**
+ * What used a nonce: the safeTxHash, whether the Safe reports it succeeded (ExecutionSuccess) or failed
+ * (ExecutionFailure), and the transaction that executed it.
+ */
+export type Executed = { hash: Hex; ok: boolean; tx: Hex }
 /**
  * What used `nonce`, from the Safe's own execution events: the newest are read first, back to `since` (ms) at most.
  * Undefined when the chain can't tell, or when the event it lands on shares its transaction with another execution
@@ -389,7 +392,7 @@ export async function executedAt(chainId: number, safe: Address, nonce: number, 
     if (found.length >= now - nonce) {
       const l = found[now - nonce - 1]
       if (found.filter(x => x.transactionHash === l.transactionHash).length > 1) return undefined
-      return { hash: loggedHash(l), ok: l.topics[0] === EXECUTION_TOPICS[0] }
+      return { hash: loggedHash(l), ok: l.topics[0] === EXECUTION_TOPICS[0], tx: l.transactionHash }
     }
     if (from === 0n || Number((await c.getBlock({ blockNumber: from })).timestamp) * 1000 < since) return undefined
     to = from - 1n

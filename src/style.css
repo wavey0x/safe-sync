@@ -165,6 +165,17 @@ details summary { cursor: pointer; color: var(--muted); font-size: 12px; }
 .copy.ok { color: var(--good); } .copy.failed { color: var(--bad); }
 .copy.ok .check-icon path { stroke-dasharray: 14; stroke-dashoffset: 14; animation: draw .3s ease-out forwards; }
 @keyframes draw { to { stroke-dashoffset: 0; } }
+/* Every Safe executed: a check that draws itself once, then settles */
+.executed { display: flex; align-items: center; gap: 14px; }
+.executed b { font-size: 17px; }
+.executed .stack { gap: 2px; }
+.big-check { width: 44px; height: 44px; flex: none; fill: none; stroke: var(--good); stroke-width: 3; stroke-linecap: round; stroke-linejoin: round;
+  animation: settle .3s .8s ease-out; }
+.big-check circle { fill: color-mix(in srgb, var(--good) 14%, transparent); stroke-dasharray: 151; stroke-dashoffset: 151; animation: draw .55s ease-out forwards; }
+.big-check path { stroke-dasharray: 32; stroke-dashoffset: 32; animation: draw .3s .5s ease-out forwards; }
+@keyframes settle { 50% { transform: scale(1.08); } }
+@media (prefers-reduced-motion: reduce) { .big-check, .big-check * { animation: none; stroke-dashoffset: 0; } }
+.tx-link { font-size: 13px; display: inline-flex; align-items: center; gap: 4px; }
 .segs { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; padding: 2px; gap: 2px; }
 .seg { border: 0; background: transparent; color: var(--muted); padding: 6px 12px; }
 .seg.on { background: var(--active); color: var(--fg); }
