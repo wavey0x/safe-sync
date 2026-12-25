@@ -1,5 +1,5 @@
 // Layout, focus and recovery in the built page. A real Safe on three isolated local chains, no remote services.
-import { afterAll, beforeAll, expect, test } from 'bun:test'
+import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test'
 import { createWalletClient, encodeAbiParameters, http, publicActions, toFunctionSelector } from 'viem'
 import { build } from '../scripts/build'
 import { decodeBatch, encodeBatch, execData, normalizeSig, parseActions, prepareTarget, safeTxHash, short, walletTypedData, type Tx } from '../src/safe'
@@ -34,6 +34,7 @@ beforeAll(async () => {
   executedLink = app + '#' + await encodeBatch({ title: '', created: Date.now(), txs: [tx], labels: {}, src: null, signing: 'link' })
   chrome = await startChrome(process.env.CHROME!)
 }, 120_000)
+afterEach(() => chrome?.closePages())
 afterAll(() => { chrome?.stop(); server?.stop(true); sb?.stop() })
 
 async function load() {
@@ -687,6 +688,42 @@ async function queueForReview(txs: Tx[]) {
     }
   } finally { Object.assign(service.config, original) }
 }
+
+ui('A private batch takes a later nonce typed in Review, never one the Safe has used, and keeps it on the way back', async () => {
+  const p = await load()
+  await p.click('Continue with 3 Safes')
+  await p.click('Review 3 Safes')
+  await p.confirmRpc('Simulate')
+  const nonces = async () => {
+    await p.until("document.querySelector('.share-review a')", 'a link for the current nonces', 5000)
+    const { txs } = await decodeBatch(await p.js("return document.querySelector('.share-review a').hash.slice(1)"))
+    return SIMPLE_CHAIN_IDS.slice(0, 3).map(chainId => txs.find(tx => tx.chainId === chainId)!.nonce)
+  }
+  const field = (i: number) => `document.querySelectorAll('.pick-nonce input')[${i}]`
+  const enter = async (i: number, text: string) => {
+    await p.js(`${field(i)}.focus(); ${field(i)}.select()`)
+    await p.cdp('Input.insertText', { text })
+    await keys(p, 'Enter', 13)
+  }
+  const [first, second, third] = await nonces()
+  expect(third).toBeGreaterThan(0)
+  await checkTable(p, false)
+  await enter(0, String(first + 12))
+  expect(await nonces()).toEqual([first + 12, second, third])
+  expect(await p.js(`return ${field(0)}.closest('label').dataset.tip`)).toBe(`Nonce ${first} must execute first`)
+  await checkTable(p, false)
+  // A used nonce or anything but a number puts back the one in use, and the link stays as it was.
+  for (const text of [String(third - 1), 'x', '1.5', '']) {
+    await enter(2, text)
+    expect(await p.js(`return ${field(2)}.value`)).toBe(String(third))
+  }
+  expect(await nonces()).toEqual([first + 12, second, third])
+  await p.click('← Back')
+  await p.click('Review 3 Safes')
+  expect(await nonces()).toEqual([first + 12, second, third])
+  await enter(0, String(first))
+  expect(await nonces()).toEqual([first, second, third])
+}, 60_000)
 
 ui('The queue stays aligned and selecting a replacement updates the exact link Review opens', async () => {
   const chainId = SIMPLE_CHAIN_IDS[0]

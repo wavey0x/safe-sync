@@ -27,8 +27,17 @@ export async function startChrome(path: string) {
     ws.send(JSON.stringify({ id: seq, method, params, ...(sessionId ? { sessionId } : {}) }))
   })
 
+  // Every page is a process. Left open, a full run ends with hundreds and slows the whole machine.
+  const contexts = new Set<string>()
+  async function closePages() {
+    listeners.clear()
+    const open = [...contexts]; contexts.clear()
+    await Promise.all(open.map(browserContextId => send('Target.disposeBrowserContext', { browserContextId }).catch(() => {})))
+  }
+
   async function page(context?: string) {
     const browserContextId: string = context ?? (await send('Target.createBrowserContext')).browserContextId
+    contexts.add(browserContextId)
     const { targetId } = await send('Target.createTarget', { url: 'about:blank', browserContextId })
     const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true })
     const cdp = (method: string, params = {}) => send(method, params, sessionId)
@@ -43,7 +52,7 @@ export async function startChrome(path: string) {
     const text = (): Promise<string> => js('return document.body.innerText')
     /** Waits for a state of the page, never a fixed time. */
     async function until(cond: string, what: string, ms = 30_000) {
-      for (const end = Date.now() + ms; Date.now() < end; await Bun.sleep(100)) if (await js(`return !!(${cond})`).catch(() => false)) return
+      for (const end = Date.now() + ms; Date.now() < end; await Bun.sleep(20)) if (await js(`return !!(${cond})`).catch(() => false)) return
       throw new Error(`Timed out waiting for ${what}. The page says:\n${(await text().catch(() => '')).slice(0, 2000)}`)
     }
     /** Loads `url` afresh (through a blank page, so a link differing only after # loads too); copying lands in window.__copied. */
@@ -71,5 +80,5 @@ export async function startChrome(path: string) {
     const type = (selector: string, value: string) => js(`const el = document.querySelector(${JSON.stringify(selector)}); el.value = ${JSON.stringify(value)}; el.dispatchEvent(new Event('input'))`)
     return { context: browserContextId, cdp, on, js, text, until, go, button, click, confirmRpc, copied, type }
   }
-  return { page, stop: () => { ws.close(); proc.kill(); rmSync(profile, { recursive: true, force: true }) } }
+  return { page, closePages, stop: () => { ws.close(); proc.kill(); rmSync(profile, { recursive: true, force: true }) } }
 }

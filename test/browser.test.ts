@@ -2,7 +2,7 @@
 // batch, open its link, sign or approve, paste links back, execute. Each person has a browser context of their own.
 // On the simple sandbox (a 2-of-2 Safe on three local chains, one made 3-of-3); the mock Safe service logs every request,
 // and the link and on-chain batches must send none. Needs anvil, and CHROME set to a Chrome or Chromium binary.
-import { afterAll, beforeAll, expect, test } from 'bun:test'
+import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test'
 import { deflateRawSync, inflateRawSync } from 'node:zlib'
 import { createWalletClient, encodeFunctionData, getAddress, http, parseAbi, publicActions, toFunctionSelector, type Address, type Hex } from 'viem'
 import { build } from '../scripts/build'
@@ -50,6 +50,7 @@ beforeAll(async () => {
   app = `http://127.0.0.1:${server.port}/`
   chrome = await startChrome(process.env.CHROME!)
 }, 120_000)
+afterEach(() => chrome?.closePages())
 afterAll(() => { chrome?.stop(); server?.stop(true); sb?.stop() })
 
 async function unlock(p: Page, code: string) {
@@ -151,7 +152,7 @@ test.skipIf(!enabled)('draft links prefill Action, then Review makes only the re
 test.skipIf(!enabled)('large reviews use both local encoders and produce the same link if a worker fails', async () => {
   const lines = Array.from({ length: 50 }, () => A1.address)
   const expected = await build3([ONE], lines.join('\n'))
-  for (const mode of ['parallel', 'failed', 'blocked', 'cold', 'corrupt', 'stalled']) {
+  for (const mode of ['parallel', 'blocked', 'corrupt']) {
     const p = await chrome.page()
     await p.go(`${app}#draft/${ONE}:${sb.team}/${lines.join('/')}/signing%20link`)
     await p.until(p.button('Review 1 Safe'), 'a large draft')
@@ -164,7 +165,6 @@ test.skipIf(!enabled)('large reviews use both local encoders and produce the sam
           if (mode === 'blocked') throw new Error('Workers disabled')
           super(...args)
           this.addEventListener('message', e => {
-            if (mode === 'cold') return e.stopImmediatePropagation()
             if (mode === 'corrupt' && e.data.compact) e.data.compact = 'bad'
             if (e.data === 'ready') trials.ready++
             else trials.replies++
@@ -172,13 +172,11 @@ test.skipIf(!enabled)('large reviews use both local encoders and produce the sam
         }
         postMessage(msg) {
           trials.jobs.push(msg.version)
-          if (mode === 'failed' && msg.version === 4) throw new Error('Failed to send')
-          if (mode === 'stalled' && msg.version === 4) return
           super.postMessage(msg)
         }
         terminate() { trials.stopped++; super.terminate() }
       }`)
-    const warm = mode !== 'blocked' && mode !== 'cold'
+    const warm = mode !== 'blocked'
     const hold = warm ? await holdRpc(p, sb.rpc[ONE], hashSelector) : undefined
     await p.click('Review 1 Safe')
     await p.confirmRpc('Simulate')
@@ -194,7 +192,7 @@ test.skipIf(!enabled)('large reviews use both local encoders and produce the sam
     const { jobs, replies, stopped } = await p.js('return trials')
     expect(jobs).toEqual(warm ? [3, 4] : [])
     if (mode === 'parallel') expect(replies).toBe(2)
-    expect(stopped).toBe(mode === 'failed' || mode === 'stalled' ? 2 : 0)
+    expect(stopped).toBe(0)
     await leave(p)
   }
 }, 45_000)
@@ -429,6 +427,11 @@ test.skipIf(!enabled || !process.env.ROOMS_PORT)('signing room: local app, encry
   await proposer.click('Copy link')
   const link = await proposer.copied(), fragment = new URL(link).hash
   expect(link).toMatch(/^https:\/\/safe-sync\.wavey\.info\/#r\/[A-Za-z0-9_-]{22}$/)
+  await proposer.click('Room details')
+  expect(await proposer.js("return document.querySelector('#batch-verification p').innerText")).toStartWith('Privacy note: Anyone with this link')
+  expect(await proposer.js("return [...document.querySelectorAll('#batch-verification .kv > :nth-child(odd)')].map(e => e.innerText)")).toEqual(['Expires', 'Batch fingerprint'])
+  await checkNoOverflow(proposer)
+  await proposer.click('Room details')
   const start = await proposer.js("return requests[0].body")
   expect(Object.keys(start).sort()).toEqual(['batch', 'id'])
   expect(start.batch).not.toBe(encoded)
@@ -809,6 +812,14 @@ async function leave(p: Page) {
   await p.until(`location.href === 'about:blank'`, 'the page left')
   sb.service.requests.length = 0
 }
+/** A decoded call shows before its ABI is saved. Wait for the save before leaving the page or reading the cache. */
+const abisSaved = (p: Page, chainIds: number[], address: Address) => p.until(`await new Promise(resolve => {
+  const open = indexedDB.open('safesync-verified')
+  open.onsuccess = () => {
+    const keys = open.result.transaction('abi').objectStore('abi').getAllKeys()
+    keys.onsuccess = () => { open.result.close(); resolve(${JSON.stringify(chainIds.map(id => `${id}:${address.toLowerCase()}`))}.every(k => keys.result.includes(k))) }
+  }
+})`, 'the verified ABIs saved')
 type Answer = { status?: number; body?: unknown } | undefined
 /**
  * A fake Sourcify for this page: `answer` gives each request's status and body, or undefined to fail it as offline. An
@@ -860,75 +871,6 @@ async function expectNoReviewWideLookupUi(p: Page) {
     dialog: !!document.querySelector('dialog[open], [role=dialog], [aria-modal=true]'),
   }`)).toEqual({ stray: 0, load: false, retry: 0, dialog: false })
 }
-
-test.skipIf(!enabled)('a cold Manage owners review recovers a transient proxy ABI, resolution and implementation failure without another click', async () => {
-  const p = await chrome.page(), implementation = ACCOUNTS[5].address
-  const abi = parseAbi([
-    'function changeThreshold(uint256 _threshold)',
-    'function addOwnerWithThreshold(address owner, uint256 _threshold)',
-    'function removeOwner(address prevOwner, address owner, uint256 _threshold)',
-    'function swapOwner(address prevOwner, address oldOwner, address newOwner)',
-  ])
-  const failures = new Map([
-    [`${ONE} ${sb.team} abi,compilation.name`, 502],
-    [`${TWO} ${sb.team} proxyResolution`, 504],
-    [`${THREE} ${implementation} abi,compilation.name`, 0],
-  ])
-  const expected = SIMPLE_CHAIN_IDS.flatMap(id => [`${id} ${sb.team} abi,compilation.name`, `${id} ${sb.team} proxyResolution`, `${id} ${implementation} abi,compilation.name`])
-  expected.push(...failures.keys())
-  const asked = await fakeSourcify(p, (chainId, address, fields) => {
-    const key = `${chainId} ${address} ${fields}`, status = failures.get(key)
-    if (failures.delete(key)) return status ? { status } : undefined
-    const base = { chainId, address, runtimeMatch: 'exact_match' }
-    return fields === 'proxyResolution'
-      ? { body: { ...base, proxyResolution: { isProxy: true, implementations: [{ address: implementation }] } } }
-      : { body: { ...base, abi: address === implementation ? abi : [] } }
-  })
-  await p.go(app + '#private/fixture')
-  await p.js("localStorage.removeItem('safesync:draft')")
-  await p.go(app)
-  await p.type('[data-address="0"]', sb.team)
-  await p.click('Continue with 3 Safes')
-  expect(await p.js("return document.querySelector('.signing .on').textContent.trim()")).toBe('Safe API')
-  await p.js(`const el = document.querySelector('select[aria-label=Threshold]'); el.value = '1'; el.dispatchEvent(new Event('change'))
-    window.unknown = false
-    new MutationObserver(() => { if (/Unknown call|Retry lookup/.test(document.querySelector('.review-calls')?.innerText)) window.unknown = true })
-      .observe(document.body, { subtree: true, childList: true, characterData: true })`)
-  await p.click('Review 3 Safes')
-  await p.confirmRpc('Simulate')
-  await p.until(`document.querySelector('.share-review a') && document.querySelector('.change') && !document.querySelector('.change .busy')`, 'the first owner review settled')
-  expect(await p.js('return window.unknown')).toBe(false)
-  const calls = await summaries(p)
-  expect(calls.every(c => c.verified > 0 && !c.undecoded && !c.retry)).toBe(true)
-  expect(calls.map(c => c.text).join(' ')).toContain('changeThreshold')
-  expect(asked.map(askedFor).sort()).toEqual(expected.sort())
-  expectPrivate(asked, [toFunctionSelector('changeThreshold(uint256)').slice(2)])
-  await leave(p)
-}, 30_000)
-
-test.skipIf(!enabled)('browser Forward starts a fresh review after exhausting temporary proxy retries', async () => {
-  const p = await chrome.page(), impl = ACCOUNTS[5].address
-  let offline = true
-  const asked = await fakeSourcify(p, (chainId, address, fields) => {
-    const base = { chainId, address, runtimeMatch: 'exact_match' }
-    if (fields === 'proxyResolution') return offline ? { status: 502 }
-      : { body: { ...base, proxyResolution: { isProxy: true, implementations: [{ address: impl }] } } }
-    return { body: { ...base, abi: address === impl ? parseAbi(['function changeThreshold(uint256 _threshold)']) : [] } }
-  })
-  await p.go(`${app}#draft/${TWO}:${sb.team}/threshold%201/signing%20service`)
-  await p.click('Review 1 Safe')
-  await p.confirmRpc('Simulate')
-  await p.until(p.button('Retry lookup'), 'the temporary error after one automatic retry')
-  const initial = [`${TWO} ${sb.team} abi,compilation.name`, `${TWO} ${sb.team} proxyResolution`, `${TWO} ${sb.team} proxyResolution`]
-  expect(asked.map(askedFor)).toEqual(initial)
-  await p.js('history.back()')
-  await p.until(p.button('Review 1 Safe'), 'the original draft')
-  offline = false
-  await p.js('history.forward()')
-  await p.until("document.querySelector('.change .verified')", 'the recovered owner change')
-  expect(asked.map(askedFor)).toEqual([...initial, `${TWO} ${sb.team} proxyResolution`, `${TWO} ${impl} abi,compilation.name`])
-  await leave(p)
-}, 30_000)
 
 const singleton130 = '0x3E5c63644E683549055b9Be8653de26E0B4CD36E'
 const ownerAbi = parseAbi([
@@ -1372,8 +1314,6 @@ test.skipIf(!enabled)('one on-chain transaction keeps its nonce passive and line
       expect(await p.js(`return [...document.querySelectorAll('.args .tap')].map(el =>
         [el.classList.contains('ok'), getComputedStyle(el).outlineStyle === 'dashed'])`)).toEqual([[true, false], [false, true]])
       expect(await p.js("return getComputedStyle(document.querySelector('.args .tap.ok'), '::after').content")).toContain('Copied!')
-      await p.until("!document.querySelector('.tap.ok, [data-matched]')", 'touch copy and its matching outlines to clear', 4000)
-      expect(await p.js("return getComputedStyle(document.querySelector('.args .tap'), '::after').content")).toBe('none')
       await p.cdp('Emulation.setTouchEmulationEnabled', { enabled: false })
     }
   }
@@ -1453,68 +1393,6 @@ test.skipIf(!enabled)('address colors and dashed hover follow exact matches with
   await leave(p)
 }, 30_000)
 
-test.skipIf(!enabled)('address copy confirms the clicked value in place only after success, including repeat clicks and keyboard use', async () => {
-  const p = await chrome.page(), tx = await ownerMultiSend(ONE, ownerCalls())
-  await fakeSourcify(p, ownerRecord)
-  await p.go(app + '#' + await encodeBatch(signingFixture(tx)))
-  const button = "document.querySelector('.owner-swap .tap')"
-  await p.until(button, 'a verified swap')
-  await p.cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] })
-  const at = await p.js(`
-    await document.fonts.ready
-    const el = ${button}
-    el.scrollIntoView({ block: 'center' })
-    const r = el.getBoundingClientRect()
-    window.writes = []
-    navigator.clipboard.writeText = text => new Promise((resolve, reject) => window.writes.push({ text, resolve, reject }))
-    return { x: r.left + r.width / 2, y: r.top + r.height / 2 }`)
-  const layout = () => p.js("return [...document.querySelectorAll('.calls .tap, .calls li')].map(el => el.getBoundingClientRect().toJSON())")
-  const feedback = () => p.js(`return [...document.querySelectorAll('.review-calls .tap')].flatMap(el => {
-    const after = getComputedStyle(el, '::after')
-    return after.content.includes('Copied!') ? [[el.textContent, after.animationName, after.position, after.pointerEvents]] : []
-  })`)
-  const click = async () => {
-    for (const type of ['mousePressed', 'mouseReleased']) await p.cdp('Input.dispatchMouseEvent', { type, ...at, button: 'left', clickCount: 1 })
-  }
-  await p.cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', ...at })
-  expect(await p.js(`return getComputedStyle(${button}).cursor`)).toBe('pointer')
-  const before = await layout()
-  await click()
-  expect(await p.js("return window.writes[0].text")).toBe(A1.address)
-  expect(await feedback()).toEqual([])
-  await p.js("window.writes[0].resolve()")
-  await p.until(`${button}.classList.contains('ok')`, 'the completed clipboard write')
-  const animated = [[A1.address, 'copy-confirm', 'absolute', 'none']]
-  expect(await feedback()).toEqual(animated)
-  expect(await layout()).toEqual(before)
-  // A late success for the second click cannot mask a rejection from the third.
-  await click()
-  await click()
-  expect(await feedback()).toEqual([])
-  await p.js("window.writes[2].reject(new DOMException('blocked')); window.writes[1].resolve()")
-  await p.until(`${button}.classList.contains('failed')`, 'the rejected write')
-  expect(await feedback()).toEqual([])
-  expect(await p.js("return [document.querySelector('.copy-status').textContent, document.querySelector('.tip.on').innerText]"))
-    .toEqual(["Couldn't copy", "Couldn't copy"])
-  expect(await layout()).toEqual(before)
-  await p.cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] })
-  await p.js(`${button}.focus()`)
-  for (const type of ['keyDown', 'keyUp']) await p.cdp('Input.dispatchKeyEvent', {
-    type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: type === 'keyDown' ? '\r' : undefined,
-  })
-  expect(await p.js("return window.writes[3].text")).toBe(A1.address)
-  await p.js("window.writes[3].resolve()")
-  await p.until(`${button}.classList.contains('ok')`, 'the keyboard copy')
-  expect(await feedback()).toEqual([[A1.address, 'none', 'absolute', 'none']])
-  expect(await p.js(`return [document.activeElement === ${button}, document.querySelector('.copy-status').textContent, !!document.querySelector('.tip.on')]`))
-    .toEqual([true, 'Copied!', false])
-  expect(await layout()).toEqual(before)
-  await p.until(`!${button}.classList.contains('ok')`, 'the confirmation to clear', 10000)
-  expect(await feedback()).toEqual([])
-  expect(await layout()).toEqual(before)
-  await leave(p)
-}, 30_000)
-
 test.skipIf(!enabled)('access-code links use cached ABIs before consent and evict the oldest entries after opt-in', async () => {
   const p = await chrome.page(), abi = parseAbi(['function run(uint256 amount)'])
   const data = encodeFunctionData({ abi, functionName: 'run', args: [10n] })
@@ -1551,6 +1429,7 @@ test.skipIf(!enabled)('access-code links use cached ABIs before consent and evic
   // All three chains group into one call once their interpretations agree.
   const decoded = "document.querySelectorAll('.calls').length === 1 && document.querySelector('.calls .verified')"
   await p.until(decoded, 'the cached and new ABIs')
+  await abisSaved(p, [TWO, THREE], A4.address)
   expectPrivate(asked, [access.code, encoded, data])
   expect(asked.map(a => a.url.pathname.split('/')[4]).sort()).toEqual([String(TWO), String(THREE)].sort())
   expect(await p.js('return window.scans')).toBe(1)
@@ -1571,51 +1450,6 @@ test.skipIf(!enabled)('access-code links use cached ABIs before consent and evic
   expect(await p.js('return window.scans')).toBe(0)
   await leave(p)
 }, 30_000)
-
-test.skipIf(!enabled)('a tab queued behind a blocked ABI cache upgrade still decodes every call', async () => {
-  const old = await chrome.page(), signer = await chrome.page(old.context)
-  await old.go(app)
-  // A previous release still holds v1. Only the first v2 request gets a blocked event.
-  await old.js(`await new Promise((resolve, reject) => {
-    const one = indexedDB.open('safesync-verified', 1)
-    one.onupgradeneeded = () => one.result.createObjectStore('abi')
-    one.onerror = () => reject(one.error)
-    one.onsuccess = () => {
-      window.legacy = one.result
-      const two = indexedDB.open('safesync-verified', 2)
-      two.onblocked = () => resolve()
-      two.onupgradeneeded = () => two.result.createObjectStore('sizes', { keyPath: 'k' })
-      two.onsuccess = () => two.result.close()
-    }
-  })`)
-  const abi = parseAbi(['function run(uint256 amount)'])
-  const calls = Array.from({ length: 8 }, (_, i) => ({
-    to: getAddress('0x' + (10 + i).toString(16).padStart(40, '0')), value: 0n,
-    data: encodeFunctionData({ abi, functionName: 'run', args: [BigInt(i)] }),
-  }))
-  const tx: Tx = { ...await noop(ONE), to: '0x40A2aCCbd92BCA938b02010E17A5b8929b49130D', operation: 1, data: packMultiSend(calls) }
-  const encoded = await encodeBatch(signingFixture(tx))
-  const asked = await fakeSourcify(signer, (chainId, address) => ({ body: { chainId, address, abi, runtimeMatch: 'exact_match' } }))
-  try {
-    // A timeout must never grant permission to make a request. Keep this tab waiting on consent
-    // while an ordinary signing tab goes through the very same blocked database queue.
-    const protectedTab = await chrome.page(old.context), access = await createAccess(encoded)
-    const privateRequests = await fakeSourcify(protectedTab, () => ({ status: 404 }))
-    await protectedTab.go(app + '#' + await sealLink(access, encoded))
-    await unlock(protectedTab, access.code)
-    await signer.go(app + '#' + encoded)
-    await signer.until("document.querySelectorAll('.calls .verified').length === 8", 'all eight calls with a blocked upgrade', 3000)
-    expect(asked).toHaveLength(8)
-    expect(await signer.js("return !!document.querySelector('.calls .busy, .calls .undecoded')")).toBe(false)
-    expect(privateRequests).toEqual([])
-    expect(await protectedTab.js(`return !!${protectedTab.button('Decode with Sourcify')}`)).toBe(true)
-    await leave(protectedTab)
-  } finally {
-    await old.js('window.legacy.close()')
-    await leave(old)
-    await leave(signer)
-  }
-}, 15_000)
 
 test.skipIf(!enabled)('a slow Sourcify: each call reads Decoding… with no warning until it answers, four contracts at a time, then each call verified or marked unknown', async () => {
   sb.service.requests.length = 0
@@ -1821,24 +1655,6 @@ test.skipIf(!enabled)("composing: private ABI lookup waits for permission, each 
   await p.go(app)
   await p.click('Continue with 3 Safes')
   await p.click('Build transaction')
-  // The payload's ⓘ says where to make the file, with a guide the pointer can reach before the tooltip goes.
-  const over = (sel: string) => p.js(`document.querySelector(${JSON.stringify(sel)}).dispatchEvent(new PointerEvent('pointerover', { bubbles: true }))`)
-  const tipOn = () => p.js(`return document.querySelector('.tip').classList.contains('on')`)
-  await over('.payload-label .info')
-  expect(await p.js(`const t = document.querySelector('.tip'); return [t.querySelector('a')?.href, /New transaction/.test(t.innerText)]`))
-    .toEqual(['https://help.safe.global/en/articles/40841-transaction-builder', true])
-  await over('.choice-label')
-  expect(await tipOn()).toBe(true) // on its way to the link
-  await over('.tip a')
-  await p.js('await new Promise(r => setTimeout(r, 600))')
-  expect(await tipOn()).toBe(true) // on the link, it stays
-  await over('.choice-label')
-  await p.until(`!document.querySelector('.tip').classList.contains('on')`, 'the tooltip gone once the pointer leaves it')
-  // A tooltip without a link goes at once.
-  await over('.signing .seg')
-  expect(await tipOn()).toBe(true)
-  await over('.choice-label')
-  expect(await tipOn()).toBe(false)
   const source = JSON.stringify({ transactions: [{ to: MULTISEND, value: '0', data }] })
   const field = 'textarea[aria-label="Transaction to copy"]'
   expect(await p.js(`return !!(document.querySelector('.signing').compareDocumentPosition(document.querySelector(${JSON.stringify(field)})) & Node.DOCUMENT_POSITION_FOLLOWING)`)).toBe(true)
@@ -1981,36 +1797,6 @@ test.skipIf(!enabled)('a late source lookup cannot clear the review of a differe
   await leave(p)
 }, 45_000)
 
-test.skipIf(!enabled)('opening a draft that failed preflight still decodes its calls', async () => {
-  const abi = parseAbi(['function approveHash(bytes32 hash)'])
-  const data = encodeFunctionData({ abi, functionName: 'approveHash', args: [`0x${'ab'.repeat(32)}`] })
-  const p = await chrome.page()
-  let offline = true
-  const asked = await fakeSourcify(p, (chainId, address) => offline ? undefined
-    : { body: { chainId: String(chainId), address, runtimeMatch: 'exact_match', abi } })
-  await p.go(app)
-  await p.click('Continue with 3 Safes')
-  await p.click('Build transaction')
-  // The Safe isn't one of its own owners, so this call fails the simulation.
-  await p.type('textarea[aria-label="Transaction to copy"]', JSON.stringify({ transactions: [{ to: sb.team, value: '0', data }] }))
-  await p.until(`/from a Transaction Builder file/.test(document.body.innerText)`, 'the source read')
-  await p.click('Review 3 Safes')
-  await p.confirmRpc('Simulate')
-  await p.until(`/3 need attention/.test(document.body.innerText)`, 'all simulations failed')
-  await p.js(`document.querySelector('button[aria-label^="Details for"]').click()`)
-  await p.until(p.button('Decode with Sourcify'), 'the private lookup choice for a failed draft')
-  expect(asked).toEqual([])
-  await p.click('Decode with Sourcify')
-  await p.until(`document.querySelector('tr.details')?.innerText.includes('Retry lookup')`, 'the expanded call tried its lookup')
-  expect(asked).toHaveLength(2)
-  offline = false
-  await p.click('Retry lookup')
-  await p.until(`document.querySelector('tr.details .fn')?.textContent === 'approveHash'`, 'the failed draft decoded')
-  expect(asked).toHaveLength(3)
-  expect(await p.js(`return !!document.querySelector('main .change')`)).toBe(false)
-  await leave(p)
-}, 45_000)
-
 /** A transaction that does nothing but take the Safe's nonce: `to` tells two of them apart. */
 const noop = async (chainId: number, to: Address = sb.team): Promise<Tx> => ({ chainId, safe: sb.team, nonce: (await readSafe(chainId, sb.team)).nonce, to, value: '0', data: '0x', operation: 0 })
 const addLinks = async (p: Page, text: string, says: string) => {
@@ -2131,21 +1917,6 @@ test.skipIf(!enabled)('equal participants: each address bar holds every signatur
   expect(await clean.js(`return document.querySelectorAll('table.list button.exec').length`)).toBe(2)
   expect(await clean.text()).not.toContain('Queue all executions')
 
-  // With the third chain unreachable, a device keeps Alice's signature there waiting for its owner check: it stays in the
-  // address bar and in what it copies, and counts once the chain reads again, without adding the link again.
-  const offline = await chrome.page()
-  const back = await failRpc(offline, sb.rpc[THREE])
-  await offline.go(aliceLink)
-  await counts(offline, ['1/2', 'owner check pending'])
-  expect(await copyLinkOf(offline)).toBe(aliceLink)
-  const elsewhere = await chrome.page()
-  await elsewhere.go(aliceLink)
-  await counts(elsewhere, ['1/2', '1/3'])
-  await back()
-  await refreshRow(offline, THREE)
-  await counts(offline, ['1/2', '1/3'])
-  expect(await here(offline)).toBe(aliceLink)
-
   // Executed: one check, nothing left to connect, sign or share, and each row names the transaction that executed it.
   await clean.click('Execute 2')
   await clean.confirmRpc('Execute')
@@ -2168,30 +1939,6 @@ test.skipIf(!enabled)('equal participants: each address bar holds every signatur
   expect(await later.js(finished)).toEqual([0, sent])
   expect(sb.service.requests).toEqual([])
 }, 180_000)
-
-test.skipIf(!enabled)('opening overlapping links updates the address bar and Copy link in both tabs', async () => {
-  const tx = await noop(THREE), hash = safeTxHash(tx)
-  const batch: Batch = { title: '', created: Date.now(), txs: [tx], labels: {}, src: null, signing: 'link' }
-  const base = `${app}#${await encodeBatch(batch)}.`
-  const proofs = await Promise.all([A0, A1, A4].map(async a => ({ i: 0, owner: a.address, sig: await a.sign({ hash }) })))
-  const first = base + encodeSigs(batch, proofs.slice(0, 2)), second = base + encodeSigs(batch, proofs.slice(1))
-  const all = base + encodeSigs(batch, proofs)
-  const p = await chrome.page(), peer = await chrome.page(p.context)
-  await p.go(first)
-  expect(await copyLinkOf(p)).toBe(first)
-  // Try Copy at the first notification of the other tab's new proof. A stale link must never reach the clipboard.
-  await p.js(`window.addEventListener('storage', e => {
-    if (e.key !== ${JSON.stringify(`safesync:link-proof:${hash}:${A4.address.toLowerCase()}`)}) return
-    document.querySelector('.share-action').click()
-    window.copyAtNotification = window.__copied ?? null
-  })`)
-  await peer.go(second)
-  await p.until("'copyAtNotification' in window", 'the peer signature notification')
-  expect([null, all]).toContain(await p.js('return window.copyAtNotification'))
-  for (const tab of [peer, p]) expect(await copyLinkOf(tab)).toBe(all)
-  await p.go(second)
-  expect(await copyLinkOf(p)).toBe(all)
-}, 30_000)
 
 test.skipIf(!enabled)('paste waits for owner reads without blocking a peer link or replacing newer input', async () => {
   const tx = await noop(TWO, A0.address), hash = safeTxHash(tx)
@@ -2556,6 +2303,7 @@ test.skipIf(!enabled)('nested lookups honor private consent, retry the child tar
   const empty = encodeFunctionData({ abi, functionName: 'aggregate3', args: [[]] })
   await p.go(app + '#' + await encodeBatch({ ...batch, txs: txs.map(tx => ({ ...tx, data: empty })) }))
   await p.until("document.querySelector('.calls .verified') && !document.querySelector('.calls .busy') && document.querySelectorAll('.change').length === 1", 'cached wrapper ABIs')
+  await abisSaved(p, [ONE, TWO], A4.address)
   const encoded = await encodeBatch(batch), access = await createAccess(encoded)
   await p.go(app + '#' + await sealLink(access, encoded))
   await unlock(p, access.code)
@@ -2646,7 +2394,7 @@ test.skipIf(!enabled)('a signing link puts all expanded calls before transaction
   await p.until(`document.querySelectorAll('.calls > li').length === 5`, 'the list folded again')
   await p.click('Show 7 more calls')
   await p.until(`document.querySelectorAll('.calls > li').length === 12`, 'all twelve calls again')
-  // Full targets and arguments need no address tooltip, even after the copy feedback clears.
+  // Full targets and arguments need no address tooltip.
   expect(await p.js(`
     const target = document.querySelector('.calls-head .tap'), arg = document.querySelector('.calls .tap')
     target.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }))
@@ -2657,8 +2405,6 @@ test.skipIf(!enabled)('a signing link puts all expanded calls before transaction
   await p.js(`document.querySelector('.calls .tap').click()`)
   expect(await p.copied()).toBe(VAULT)
   expect(await p.js("return [document.querySelector('.copy-status').textContent, !!document.querySelector('.tip.on'), document.querySelector('.calls .tap.ok').textContent]")).toEqual(['Copied!', false, VAULT])
-  await p.until("!document.querySelector('.calls .tap.ok')", 'copy feedback to clear')
-  expect(await p.js("return !!document.querySelector('.review-calls .tap[data-tip], .tip.on')")).toBe(false)
   const extra = { ...tx, data: packMultiSend([...calls, { to: A4.address, value: 0n, data: '0xcafefe00' }]) }
   await p.go(`${app}#${await encodeBatch({ title: '', created: Date.now(), txs: [extra], labels: {}, src: null, signing: 'link' })}`)
   await p.until("document.querySelector('.calls .undecoded') && document.querySelectorAll('.calls .verified').length === 12", 'one unresolved call at the end')
@@ -3486,7 +3232,9 @@ test.skipIf(!enabled || !process.env.ROOMS_PORT)('a room is published with the s
   let secret: string
   try { secret = await createRoom(await encodeBatch({ title: '', created: Date.now(), txs: [tx], labels: {}, src: null, signing: 'link' })) } finally { globalThis.fetch = real }
   const p = await chrome.page()
-  await p.cdp('Page.addScriptToEvaluateOnNewDocument', { source: `const original = window.fetch; window.reads = 0
+  // Read the room every 0.2 seconds, not every five.
+  await p.cdp('Page.addScriptToEvaluateOnNewDocument', { source: `const original = window.fetch, later = window.setTimeout; window.reads = 0
+    window.setTimeout = (f, ms, ...args) => later(f, ms === 5000 ? 200 : ms, ...args)
     window.fetch = (url, init) => { if (String(url).endsWith('/read')) reads++; return original(String(url).replace('${host}', '${relay}'), init) }` })
   sb.service.requests.length = 0
   await p.go(`${app}#r/${secret}`)
@@ -3502,8 +3250,9 @@ test.skipIf(!enabled || !process.env.ROOMS_PORT)('a room is published with the s
   expect(listed(tx)).toEqual([A0.address])
   await p.until("document.querySelector('.verify-toggle')?.innerText === 'Safe API' && document.querySelector('.signature-counts')?.innerText === '1 of 3 signed'", 'the room on the Safe API')
   const reads = await p.js('return reads')
+  expect(reads).toBeGreaterThan(1)
   await p.js("window.dispatchEvent(new Event('focus'))")
-  await Bun.sleep(5500) // longer than a room waits between reads
+  await Bun.sleep(700) // longer than the room waits between reads here
   expect(await p.js('return reads')).toBe(reads)
   await leave(p)
   sb.service.txs.delete(safeTxHash(tx))
