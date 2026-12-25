@@ -3839,9 +3839,7 @@ function reviewStage() {
     </table></div>` : nothing}
     ${mode === 'link' && S.link && !S.linkAccess && !checking ? html`
       <div class="row small room-choice">
-        <div class="grow"><b>Collect signatures in one link</b>
-          <div class="muted">Share one link for seven days. Everyone with it can read the batch and execute at quorum. No Safe queue.</div>
-        </div>
+        <div class="grow"><b>Collect signatures in one link</b>${info(`Open for seven days. ${ROOM_TIP}`)}</div>
         <button ?disabled=${creatingRoom} @click=${startRoom}>${icon('cloud')}${creatingRoom ? 'Creating…' : 'Create room'}</button>
       </div>
       ${roomError ? html`<div role="alert" class="errors">Could not create room. ${roomError}</div>` : nothing}
@@ -3984,16 +3982,17 @@ function signaturesOnly(held: number) {
   </button>`
 }
 
+const ROOM_TIP = 'Anyone with the link can read the batch and execute at quorum.'
 function roomStatus(page: RoomSession) {
-  const waiting = page.pending.size
+  const waiting = page.pending.size, expires = new Date(page.expires)
   const status = page.sealFailed ? 'Could not share a signature. Save a file before leaving.'
     : page.error ? page.error : waiting ? page.uploadError ?? 'Sharing…'
     : page.shared ? 'Shared' : page.synced ? 'Up to date' : 'Checking…'
   return html`<div class="row small room-status">
-    <div class="grow" role="status">
-      <b>Signing room</b> · ${status}
-      <span class="muted"> · Expires ${new Date(page.expires).toLocaleString()}</span>
-      <div class="muted">New wallet signatures are shared automatically. Everyone with the link can execute at quorum.</div>
+    <div class="grow">
+      <b>Signing room</b>${info(`Shares signatures as you sign, until ${expires.toLocaleString()}. ${ROOM_TIP}`)}
+      <span role="status">${status}</span>
+      <span class="muted"> · Expires ${expires.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}</span>
       ${waiting ? html`<div class="warn">${waiting} unconfirmed. ${page.unsaved || page.closed ? 'Keep this tab open or save a file.' : 'Saved in this browser until shared.'}</div>` : nothing}
     </div>
     ${!page.closed ? html`<button class="ghost icon-btn" aria-label="Refresh room" data-tip="Check for signatures" @click=${() => pollRoom(page)}>${icon('refresh')}</button>` : nothing}
