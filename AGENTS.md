@@ -7,3 +7,13 @@ For changes to the app, see [CLAUDE.md](CLAUDE.md) and the [development notes](R
 ## UI copy
 
 Don’t narrate the screen. Put the action where it applies. Use familiar icons with accessible names when their meaning is clear.
+
+## UI layout
+
+- Cut before adding. Rarely used actions go behind ⓘ, not on the main screen.
+- Say a thing once. No heading that restates what’s under it.
+- Put each action beneath its step. Only the next action stands out.
+- Use one line where it fits. Don’t box a single item.
+- Line up edges and icons across cards.
+- Keep one layout for every signing mode, on desktop and phone.
+- `test/ui.test.ts` checks alignment and overflow. Extend it when a layout changes.

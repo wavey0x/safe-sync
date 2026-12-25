@@ -2,7 +2,7 @@
 
 To use the app, read [the agent guide](https://safe-sync.wavey.info/llms.txt) or its local copy in `docs/agents.md`.
 
-For interface changes, follow the [UI copy guidelines](AGENTS.md#ui-copy).
+For interface changes, follow the [UI copy](AGENTS.md#ui-copy) and [UI layout](AGENTS.md#ui-layout) rules.
 
 ## Checking a change in the browser
 
