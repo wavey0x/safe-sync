@@ -12,7 +12,10 @@
 }
 .review-calls, .change, .calls, .calls .call, .calls-head .targets { min-width: 0; overflow-wrap: anywhere; }
 .call-sources, .call-sources > div, .delegate { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; }
-.call-sources > div { flex: 1 1 322px; min-width: 0; row-gap: 4px; }
+.call-sources { flex-wrap: nowrap; gap: 0; }
+.call-sources > div { flex: 1; min-width: 0; row-gap: 4px; }
+/* From and To share one column of labels. */
+.edge { flex: none; display: inline-block; width: 46px; }
 .delegate > span { text-wrap: balance; }
 .summary, .review-method, .method, .summary > span, .share-review { display: flex; align-items: center; flex-wrap: wrap; }
 .summary { gap: 5px 16px; font-weight: 510; margin-top: -4px; }
@@ -21,58 +24,31 @@
 .review-method, .method { gap: 6px; color: var(--muted); }
 .review-method .info, .method .info { margin-left: -5px; }
 .share-review { gap: 7px; }
-/* The title and sticky actions look like one panel until the title scrolls away. */
-.batch { gap: 0; padding-block: 0; }
-.transactions-jump { margin-inline-start: auto; }
-.batch:has(+ .sticky > *) { border-bottom: 0; border-radius: var(--radius) var(--radius) 0 0; }
-.batch:has(+ .sticky > .executed), .sticky:has(> .executed) { border-color: var(--selected); }
-.batch .title-row { min-height: 50px; gap: 4px; flex-wrap: nowrap; }
-.batch h1 { min-width: 0; flex: 1; }
-.batch .review-jump {
-  max-width: 100%; padding: 4px 0; border: 0; gap: 6px;
-  text-align: left; font: inherit; color: var(--fg); overflow-wrap: anywhere;
-}
-.batch .review-jump .icon, .verify-toggle[aria-expanded=true] { color: var(--accent); }
-.batch .review-jump:hover:enabled { color: var(--hover); background: transparent; }
+.batch { gap: 10px; padding-block: 12px; align-self: start; }
+.batch:has(.executed) { border-color: var(--selected); }
+.batch-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px 24px; }
+.batch-head > :first-child:not(.batch-tools) { flex: 1; min-width: 0; }
+.batch-head > .small { min-height: 30px; display: flex; align-items: center; }
+.batch-tools { flex: none; margin-left: auto; min-height: 30px; display: flex; align-items: center; gap: 4px; }
+.batch-tools .term { margin-right: 6px; }
+.disclose { --target: 27px; }
+.verify-toggle, .signed-head > button:last-child { margin-right: calc(10px - var(--target, 30px) / 2); }
+.verify-toggle[aria-expanded=true] { color: var(--accent); background: var(--chip); }
 .card.review-calls { scroll-margin-top: 12px; }
-.card.review-calls .calls-title { gap: 4px 8px; }
-.calls-title h2 { margin-right: auto; }
+.review-calls > * { grid-column: 1 / -1; }
+.review-calls { grid-template-columns: minmax(0, 1fr) auto; }
+.review-calls > .calls-tools { grid-area: 1 / 2; display: flex; align-items: center; gap: 8px; }
+.review-calls > .call-sources { grid-area: 1 / 1; align-self: center; font-size: 12.5px; }
 .simulate { gap: 5px; }
 .simulate .icon { width: 14px; height: 14px; }
 .simulate.good { color: var(--good); }
 .simulate.bad { color: var(--bad); }
 .simulate.bad:hover:enabled { background: var(--negative); }
-/* On a phone, two rows: the title and source on the left, and the controls on the right. */
 @media (max-width: 680px) {
-  .review-calls:has(.simulate) {
-    grid-template-columns: max-content minmax(0, 1fr) auto; align-items: center;
-    padding-top: calc(var(--pad) - 4px); row-gap: 0;
-  }
-  .review-calls:has(.simulate) > :not(.calls-title, .call-sources) { grid-column: 1 / -1; margin-top: 8px; }
-  .calls-title:has(.simulate) { display: contents; }
-  .calls-title .simulate { grid-area: 1 / 3; padding: 2px 4px; min-height: 24px; margin-bottom: 4px; }
-  /* A verdict can extend over the free space to the left without resizing the switch or moving an address. */
-  .calls-title .simulate:is(.good, .bad) {
-    grid-column: 2 / -1; justify-self: end; padding-inline: 0;
-  }
-  .calls-title:has(.simulate) .segs { grid-area: 2 / 3; align-self: start; }
-  .calls-title:has(.simulate) .seg { flex: 1 0 auto; }
-  .review-calls:has(.simulate) .call-sources { grid-area: 2 / 1 / 3 / 3; flex-wrap: nowrap; }
-}
-.call-sources > span { flex-shrink: 0; }
-@media (max-width: 680px) and (pointer: coarse) {
-  .calls-title .simulate { min-height: 30px; }
-}
-@media (max-width: 680px) and (pointer: coarse), (max-width: 600px) {
-  .review-calls:has(.simulate) { padding-top: calc(var(--pad) - 8px); }
-}
-@media (min-width: 441px) and (max-width: 600px) {
-  .review-calls:has(.simulate) .call-sources .tap { font-size: 12px; line-height: 1.4; }
-}
-@media (max-width: 440px) {
-  .review-calls:has(.simulate) .call-sources { display: contents; }
-  .review-calls:has(.simulate) .call-sources > span { grid-area: 2 / 1 / 3 / 3; }
-  .review-calls:has(.simulate) .call-sources > div { grid-area: 3 / 1 / 4 / -1; }
+  .review-calls > .calls-tools { grid-area: 1 / 1 / 2 / -1; justify-content: space-between; }
+  .review-calls > .call-sources { grid-area: 2 / 1 / 3 / -1; }
+  .calls-tools .segs { margin-left: auto; }
+  .calls-tools .simulate { padding-inline: 0; }
 }
 
 /* Only the destinations scroll in a large batch. Keep both choices in reach. */
@@ -96,15 +72,12 @@
   .rpc-destination bdi { text-align: left; grid-column: 2; }
   .rpc-destination button { grid-column: 3; grid-row: 1 / 3; }
 }
-.batch-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
-.verify-toggle { flex: none; padding: 0; }
 #batch-verification:not([hidden]) {
   display: flex; align-items: center; flex-wrap: wrap; gap: 5px 10px;
-  padding: 9px 11px; margin-bottom: 10px; background: var(--soft); border: 1px solid var(--line); border-radius: var(--control);
+  padding: 9px 11px; background: var(--soft); border: 1px solid var(--line); border-radius: var(--control);
 }
 #batch-verification p, #batch-verification .method { flex-basis: 100%; }
 #batch-verification > button:last-child { padding-inline: 5px; margin-left: -6px; }
-.batch .errors { margin-block: 6px 10px; }
 .fingerprint { font-size: 12.5px; min-height: 28px; padding: 3px 6px; max-width: 100%; color: var(--fg); margin-left: -6px; text-align: left; overflow-wrap: anywhere; text-wrap: balance; }
 .fingerprint .icon { color: var(--muted); }
 #batch-verification .ok { color: var(--good); background: var(--active); }
@@ -112,9 +85,13 @@
 .review-calls { --number-width: 24px; --call-gap: 10px; display: grid; gap: 8px; }
 .review-card .review-calls { border-top: 1px solid var(--line); padding-top: var(--gap); }
 .change { display: grid; gap: 6px; padding: 9px 12px; border-radius: var(--control); background: var(--soft); border: 1px solid var(--line); }
+/* A single list needs no box of its own. */
+.change.only { padding: 0; border: 0; background: none; }
+.change.only:focus-visible { outline-offset: 4px; }
 .change:focus-visible, #transactions-heading:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .calls-head { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 10px; font-size: 12.5px; }
 .calls-head .grow { flex: 1 0 auto; max-width: 100%; }
+.calls-head .grow:has(.edge) { display: flex; align-items: baseline; flex-shrink: 1; min-width: 0; }
 .calls-head .chip { padding-block: 1px; }
 .calls-head .targets { display: grid; align-items: start; gap: 4px 10px; max-width: 100%; }
 .targets:has(.target-safe) { grid-template-columns: minmax(0, max-content) minmax(0, 1fr); }
@@ -252,10 +229,7 @@ button.verified:hover:enabled, button.verified[aria-expanded=true] { color: var(
 .kv > span:nth-child(odd) { color: var(--muted); font-size: 12.5px; font-weight: 510; }
 .actions-detail + .kv { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 12px; }
 .transaction-details { min-width: 0; }
-.transaction-details:has(.transaction-toggle[aria-expanded=false]) { margin-bottom: -6px; }
-.transaction-toggle { margin-left: -6px; padding: 4px 5px; min-height: 30px; font-size: 12.5px; }
-.transaction-toggle[aria-expanded=true] { color: var(--fg); }
-#transaction-fields { margin-top: 6px; border-top: 1px solid var(--line); padding-top: var(--gap); }
+#transaction-fields { border-top: 1px solid var(--line); padding-top: var(--gap); }
 .fields { display: flex; flex-wrap: wrap; gap: 4px 18px; }
 .fields .mono { font-size: 12px; }
 .evidence { display: grid; gap: 8px; grid-template-columns: minmax(0, 1fr); border-top: 1px solid var(--line); margin-top: 12px; padding-top: 6px; }
@@ -284,7 +258,7 @@ table.transactions { table-layout: fixed; }
 @media (min-width: 681px) {
   .transactions.shared-safe th:nth-child(2) { width: 28%; }
   .transactions.shared-safe th.nonce-col { width: 16%; }
-  .transactions.shared-safe th:nth-child(4):not(:last-child) { width: auto; }
+  .transactions.shared-safe :is(th.nonce-col:nth-last-child(2), th:nth-child(4):not(:last-child)) { width: auto; }
   .nonce-cell .nonce-prefix, .transactions:not(:has(.ico)) .ico-cell { display: none; }
   .transactions:not(:has(.ico)) tr:not(.details) > :nth-child(2) { padding-left: 4px; }
 }
@@ -314,6 +288,7 @@ table.transactions { table-layout: fixed; }
   .review-card .transactions:has(.queue) th:nth-child(4) { width: 12%; }
 }
 .checklist { gap: 8px; padding-block: 10px; }
+.checklist > h2 { min-height: 30px; display: flex; align-items: center; }
 button.exec { margin-left: 4px; min-height: 28px; font-size: 12.5px; padding: 4px 10px; color: var(--accent); border-color: var(--selected); background: var(--active); box-shadow: none; }
 button.exec:hover:enabled { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
 .refresh:disabled { visibility: hidden; }
@@ -342,16 +317,9 @@ a.count:hover { color: var(--accent); background: var(--active); }
 .ico.pending.failed { border-color: var(--warn); background: var(--caution); }
 
 /* Signature collection, wallet progress, execution */
-.sticky {
-  align-self: start; padding-block: 0 12px; gap: 7px; margin-top: calc(-1 * var(--gap));
-  border-top: 0; border-radius: 0 0 var(--radius) var(--radius);
-}
-.sticky::before { content: ""; border-top: 1px solid var(--line); margin-bottom: 5px; }
-.sticky:not(:has(> *)) { display: none; }
 @media (min-width: 681px) and (min-height: 740px) {
-  .sticky:not(:has(.current, .notice, textarea, .executed)) { position: sticky; top: 10px; z-index: 2; box-shadow: var(--float); }
-  .sticky:has(> *) ~ :is(.checklist, .review-calls) :is(a, button, input, textarea, tr),
-  .sticky:has(> *) ~ .card.review-calls { scroll-margin-top: 195px; }
+  .sticky:not(:has(.current, .notice, textarea, .executed, #batch-verification:not([hidden]))) { position: sticky; top: 10px; z-index: 2; box-shadow: var(--float); }
+  .sticky ~ :is(.checklist, .review-calls) :is(a, button, input, textarea, tr, .change) { scroll-margin-top: 130px; }
 }
 .sticky .execution-row { min-height: 28px; }
 .current { border: 1px solid var(--selected); border-radius: var(--control); padding: 10px; display: grid; gap: 5px; background: var(--active); }
@@ -359,14 +327,14 @@ a.count:hover { color: var(--accent); background: var(--active); }
 .hashes > .muted { flex: 0 0 110px; }
 .hashes > :not(.muted) { flex: 1 1 470px; }
 .hashes .mono { word-break: break-all; font-size: 12.5px; }
-.workflow { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
-.viewer > :is(.notice, .row, textarea, .small) { margin-bottom: 10px; }
+.workflow { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
 .room-notice { flex-wrap: nowrap; }
 .flow-buttons, .flow-act, .signer-line, .signed-head, .identity { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .signer-line { justify-content: space-between; gap: 10px 18px; }
-.flow-stages { display: flex; align-items: center; padding: 0; margin: 0; list-style: none; }
+.flow-stages { display: flex; align-items: center; min-height: 30px; padding: 0; margin: 0; list-style: none; }
 .flow-stages li { display: flex; align-items: center; gap: 7px; }
-.step-label { font-weight: 590; white-space: nowrap; }
+.step-label, .step-note { white-space: nowrap; }
+.step-label { font-weight: 590; }
 .flow-stages li:not(.now) .step-label { font-weight: 500; }
 .flow-stages li.todo .step-label { color: var(--muted); }
 .flow-act { min-height: var(--button); }
@@ -377,7 +345,7 @@ a.count:hover { color: var(--accent); background: var(--active); }
 .flow-buttons .share-action.good { border-color: var(--selected); background: var(--active); }
 @media (min-width: 681px) {
   /* A step and its action start at the same edge. */
-  .flow-stages, .flow-buttons { display: grid; grid-template-columns: repeat(var(--steps), minmax(0, 1fr)); gap: 12px; }
+  .flow-stages, .flow-buttons { display: grid; grid-template-columns: repeat(var(--steps), minmax(0, 230px)); gap: 12px; }
   .flow-act, .flow-buttons .share-action { grid-row: 1; justify-self: start; }
   .flow-act.second { grid-column: 2; }
   .flow-buttons .share-action { grid-column: -2; }
@@ -388,16 +356,16 @@ a.count:hover { color: var(--accent); background: var(--active); }
 }
 .tool.on { color: var(--fg); background: var(--chip); }
 .tool.on .icon { transform: rotate(45deg); }
-.tool .icon, .signer-toggle .icon, .transaction-toggle .icon, button.verified .icon { transition: transform .15s; }
+.tool .icon, .signer-toggle .icon, button.verified .icon { transition: transform .15s; }
 .signed-by { display: grid; gap: 7px; }
-.signed-head { min-height: var(--button); gap: 4px 14px; }
+.signed-head { min-height: 30px; gap: 4px 10px; }
 .signed-head:only-child { width: 100%; justify-content: space-between; }
 .signature-counts { font: 550 12.5px/1.4 var(--mono); }
-.signed-head .tool, .signer-toggle { width: auto; gap: 5px; padding-inline: 4px; font-size: 12.5px; }
-.signed-head .tool { font-weight: 470; }
+.signer-toggle { gap: 5px; min-height: 30px; padding-inline: 4px; font-size: 12.5px; }
+.signed-head > button { margin-left: -4px; }
 .signer-toggle { color: var(--fg); }
 .signer-toggle .icon { color: var(--muted); }
-:is(.signer-toggle, .transaction-toggle, button.verified)[aria-expanded=true] .icon { transform: rotate(180deg); }
+:is(.signer-toggle, button.verified)[aria-expanded=true] .icon { transform: rotate(180deg); }
 .checklist.single-link { padding-block: 9px; }
 .identity { gap: 0 10px; }
 .identity .chain-name abbr { display: none; }
@@ -477,44 +445,39 @@ a.count:hover { color: var(--accent); background: var(--active); }
   }
   .card.review-calls :is(.call > .on, .prediction, .args:has(> dt:only-of-type)) .tap { font-size: 12px; vertical-align: top; }
   .inner-calls { margin-left: 4px; padding-left: 4px; }
-  .batch .title-row { min-height: 48px; flex-wrap: wrap; }
-  .batch .review-jump { min-height: 44px; }
-  .batch-tools { order: 1; width: 100%; padding-bottom: 6px; }
-  .batch-copy { margin-left: auto; }
+  /* The current step is the only one named, so the steps and tools share a line. */
+  .batch-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+  .batch-head > .workflow { display: contents; }
+  .batch-tools { grid-area: 1 / 2; }
+  .flow-buttons { grid-column: 1 / -1; }
+  .batch-tools .term { display: none; }
+  .batch-tools .copy-face { font-size: 0; gap: 0; }
+  .batch-tools .copy-face::before, .batch-tools .wide { display: none; }
+  .batch-tools :is(.batch-copy, .share-action) { width: 38px; min-height: 38px; padding: 0; }
   #batch-verification button { min-height: 40px; }
-  .sticky { padding-bottom: var(--pad); }
-  .sticky::before { margin-bottom: 7px; }
-  .batch-tools > .method { margin-right: auto; }
-  .batch-tools .share-action { min-height: 44px; margin-left: auto; padding-inline: 0; }
-  .batch-tools > .method ~ .share-action { margin-left: 0; }
-  .workflow { gap: 10px; }
-  /* Equal outer tracks centre Sign exactly over the space between the two actions. */
-  .flow-stages {
-    display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 8px;
-    margin-bottom: 4px; font-size: 12.5px;
-  }
-  .flow-stages:has(li:nth-child(2):last-child) { grid-template-columns: 1fr auto; }
+  .flow-stages { font-size: 12.5px; gap: 6px; }
   .flow-stages li { gap: 6px; }
   .flow-stages .step-n { width: 21px; height: 20px; }
-  .flow-stages li:first-child::after, .flow-stages li:nth-child(3)::before { content: ""; flex: 1; height: 1px; background: var(--edge); }
-  .flow-stages li:first-child.done::after, .flow-stages li:nth-child(3):not(.todo)::before { background: var(--selected); }
+  .flow-stages li:not(:last-child)::after { content: ""; width: 14px; height: 1px; background: var(--edge); }
+  .flow-stages li.done:not(:last-child)::after { background: var(--selected); }
+  .flow-stages li:is(:not(.now), :has(.step-note)) .step-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .flow-stages:not(:has(.now, .step-note)) li:last-child .step-label { position: static; width: auto; height: auto; clip-path: none; }
   .flow-buttons { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
-  /* What became of a finished step goes below the action that's left. */
-  .flow-act:not(:has(button)) { order: 1; min-height: 0; text-align: center; }
-  .flow-stages:has(li:nth-child(2):last-child) + .flow-buttons .flow-act:not(:has(button)) { text-align: right; }
   .flow-act { display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; }
   .flow-act > .busy:has(+ button) { order: 1; }
-  .flow-act:is(:only-child, :not(:has(button))), .share-action:only-child, .flow-act:not(:has(button)) + .share-action { grid-column: 1 / -1; }
+  .flow-act:only-child, .share-action:only-child { grid-column: 1 / -1; }
   .room-notice { flex-wrap: wrap; }
   .flow-buttons .flow-act > button, .flow-buttons .wallet > .connect, .flow-buttons .share-action {
     width: 100%; min-height: 44px; font-size: 12.5px; line-height: 1.25; padding: 5px; white-space: normal; letter-spacing: -.03em;
   }
   .share-action [data-alt]::after { display: none; }
   .flow-act .wallet .menu { left: 0; right: auto; }
-  .signature-panel .glint::before { display: none; }
+  .workflow .glint::before { display: none; }
   .checklist { padding-block: 8px; gap: 6px; }
   .signed-head { width: 100%; justify-content: space-between; min-height: 44px; gap: 0 6px; }
-  .signed-head .tool, .signer-toggle { min-height: 44px; padding-inline: 0; }
+  .signed-head .tool, .signer-toggle { min-height: 44px; }
+  .signer-toggle { padding-inline: 0; }
+  .signature-counts { margin-right: auto; }
   .signer .tap { min-height: 44px; padding-inline: 5px; gap: 5px; font-size: 12px; }
   .checklist.single-link { padding-block: 2px; gap: 0; }
   .single-link .signed-by:has(.signers:not([hidden]), .signature-input, .single-state > *, .sync-status:not(:empty)) { padding-bottom: 8px; }
@@ -553,19 +516,17 @@ a.count:hover { color: var(--accent); background: var(--active); }
 }
 
 @media (max-width: 360px) {
-  .batch h1 { font-size: 15px; }
-  .flow-stages { font-size: 12px; gap: 3px; }
-  .flow-stages li { gap: 5px; }
   .flow-buttons { gap: 6px; }
   .flow-buttons .flow-act > button, .flow-buttons .wallet > .connect, .flow-buttons .share-action { font-size: 12px; }
   .single-link .chain-name .network-full { display: none; }
   .single-link .chain-name abbr { display: inline; text-decoration: none; }
-  .signed-head .signature-counts, .signed-head .tool, .signer-toggle { font-size: 12px; }
+  .signature-counts, .signer-toggle { font-size: 12px; }
 }
 @media (pointer: coarse) {
+  .verify-toggle, .tool { --target: 38px; }
+  .disclose { --target: 34px; }
   button.verified { min-width: 36px; min-height: 34px; }
   .transaction-data .bytes-toggle { min-height: 36px; }
-  .transaction-toggle { min-height: 44px; }
   .fingerprint { min-height: 34px; }
   .transactions button.exec, .pick-nonce { min-height: 34px; }
   .pick-nonce { display: inline-flex; align-items: center; }

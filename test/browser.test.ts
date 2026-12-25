@@ -474,7 +474,7 @@ test.skipIf(!enabled || !process.env.ROOMS_PORT)('signing room: local app, encry
   await connect(proposer, A1)
   await proposer.click('Sign 3')
   await proposer.confirmRpc('Sign')
-  await proposer.until("document.querySelector('.flow-stages li:nth-child(2).done') && document.querySelector('.flow-act [role=status]')?.innerText === 'Shared'", 'all signatures shared')
+  await proposer.until("document.querySelector('.flow-stages li:nth-child(2).done') && document.querySelector('.step-note')?.innerText === 'Shared'", 'all signatures shared')
   await owner.js("window.dispatchEvent(new Event('focus'))")
   await counts(owner, ['2/2', '2/2', '2/3'])
   await executor.cdp('Page.addScriptToEvaluateOnNewDocument', { source: 'window.junk = true' })
@@ -648,7 +648,7 @@ test.skipIf(!enabled)('approvals on-chain: per-chain counts from each Safe, noth
   // A0 approves on both chains; the second chain holds its block back, so that approval is still on its way.
   const p0 = await chrome.page()
   await p0.go(link)
-  await p0.until(`document.querySelector('.method')?.textContent.trim() === 'On-chain' && /public and costs gas/.test(document.querySelector('.method .info').dataset.tip)`, 'what an approval costs')
+  await p0.until(`document.querySelector('.batch-tools .term')?.textContent === 'On-chain' && /public and costs gas/.test(document.querySelector('.batch-tools .term').dataset.tip)`, 'what an approval costs')
   await connect(p0, A0)
   await anvil(TWO, 'evm_setAutomine', [false])
   // Capture the review at the wallet handoff, before the fast sandbox confirms it.
@@ -787,7 +787,7 @@ test.skipIf(!enabled)('an ordinary link with the same transactions as a link bat
   await racer.js(`location.hash = ${JSON.stringify(plain)}`)
   await racer.until(`document.querySelector('.fingerprint')?.textContent === ${JSON.stringify(batchId(ordinary))}`, 'the ordinary link')
   await hold.release()
-  await counts(racer, ['0/3'])
+  await racer.until(`document.querySelector('.signature-counts')?.innerText === '0 of 3 signed'`, 'no signatures')
   await racer.until(`!document.querySelector('.merge-note')`, 'no merge under way') // the merge for the signed link, had it gone on
   expect(await racer.text()).not.toContain('Added')
   expect(await here(racer)).toBe(`${app}#${plain}`)
@@ -972,7 +972,7 @@ test.skipIf(!enabled)('a cold three-chain signing link shares identical owner ca
   const names = ['swapOwner', 'swapOwner', 'addOwnerWithThreshold', 'changeThreshold']
   expect(await p.js("return [...document.querySelectorAll('.change .call .fn')].map(f => f.textContent)")).toEqual(names)
   expect(await p.js("return document.querySelector('.change .verified').dataset.tip")).toContain('all 3 transactions')
-  expect(await p.js("return document.querySelector('.review-jump').innerText")).toBe('4 calls on 3 Safes')
+  expect(await p.js("return document.querySelector('h1').textContent")).toBe('4 calls on 3 Safes')
   expect(await p.js("return [...document.querySelectorAll('.transactions th')].map(th => th.textContent.trim())"))
     .toEqual(['Status', 'Network', 'Nonce', 'Signatures', 'Actions'])
   expect(await p.js("return document.querySelector('.transactions').innerText")).not.toContain('ABI verified')
@@ -1185,7 +1185,7 @@ test.skipIf(!enabled)('owner calls use the common verified ABI review and group 
   // Ordinary signing links look up contracts automatically, even before connecting a wallet.
   await p.go(`${app}#${await encodeBatch(batch)}`)
   await p.until("document.querySelectorAll('.change .verified').length === 3 && document.querySelector('.change .undecoded')", 'each distinct interpretation and one unknown call')
-  expect(await p.js("return document.querySelector('.review-jump').innerText")).toBe('5 transactions on 4 Safes')
+  expect(await p.js("return document.querySelector('h1').textContent")).toBe('5 transactions on 4 Safes')
   expect(await p.js(`return !!${p.button('Connect wallet')}`)).toBe(true)
   await expectNoReviewWideLookupUi(p)
   const marks = await summaries(p), groups = marks.map(s => s.text)
@@ -1201,7 +1201,7 @@ test.skipIf(!enabled)('owner calls use the common verified ABI review and group 
     expect(group).toContain(EXECUTOR.address)
     expect(group).toContain(`1 call on ${safe}`)
   }
-  expect(groups[2]).toContain(`Unknown call selector ${first.slice(0, 10)}`)
+  expect(groups[2]).toContain(`Unknown call ${first.slice(0, 10)}`)
   expect(groups[2]).not.toContain('swapOwner')
   // The two external callers share the same generic ABI view, never the owner-change rendering.
   expect(groups[3]).toContain('swapOwner✓ prevOwner')
@@ -1218,7 +1218,7 @@ test.skipIf(!enabled)('owner calls use the common verified ABI review and group 
   const disclosureLabels = await p.js("return [...document.querySelectorAll('.transactions .disclose')].map(b => b.ariaLabel)")
   expect(disclosureLabels).toEqual(txs.map(t => t.chainId === TWO ? `Details for Chain ${TWO}` : `Details for Chain ${ONE} · ${t.safe} · nonce ${t.nonce}`))
   await p.js("document.querySelector('.checklist .nonce').click()")
-  expect(await p.js("return !!document.querySelector('tr.details, .transaction-toggle')")).toBe(false)
+  expect(await p.js("return !!document.querySelector('tr.details')")).toBe(false)
   await p.js("document.querySelector('button[aria-label^=\"Details for\"]').click()")
   const detail = await p.js("return document.querySelector('tr.details').innerText")
   for (const value of [safeTxHash(txs[0]), 'View calls', 'View raw', implementation.slice(0, 6), 'Sourcify ↗']) expect(detail).toContain(value)
@@ -1311,7 +1311,7 @@ test.skipIf(!enabled)('review labels a checked MultiSendCallOnly and only explai
   await p.click('Transaction details')
   expect(await p.js(`return [
     document.querySelectorAll('.owner-start').length, document.querySelectorAll('.fn').length,
-    !!document.querySelector('#transaction-fields .steps, .checklist .disclose'),
+    !!document.querySelector('#transaction-fields .steps'),
     document.querySelector('#transaction-fields .kv').innerText.includes('MultiSendCallOnly'),
     !!document.querySelector('#transaction-fields .view-raw'),
   ]`)).toEqual([0, 4, false, true, true])
@@ -1341,7 +1341,7 @@ test.skipIf(!enabled)('one on-chain transaction keeps its nonce passive and line
   await p.go(`${app}#${await encodeBatch({ ...signingFixture(tx), signing: 'onchain' })}`)
   await p.until("document.querySelectorAll('.calls .verified').length === 2", 'two verified calls')
   await p.js("document.querySelector('.checklist .nonce').click()")
-  expect(await p.js("return !!document.querySelector('.checklist .disclose, .checklist .details, #transaction-fields .kv')")).toBe(false)
+  expect(await p.js("return !!document.querySelector('.checklist .details, #transaction-fields')")).toBe(false)
   for (const width of [320, 390, 680]) {
     await p.cdp('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 1, mobile: false })
     await p.until("document.querySelectorAll('.calls .args').length === 2", 'mobile arguments')
@@ -1664,7 +1664,7 @@ test.skipIf(!enabled)('a slow Sourcify: each call reads Decoding… with no warn
   expect(done[0].text).toContain(`1 call on ${VAULT}`)
   expect(done[0].text).toContain(call(VAULT, 11n))
   expect(done[1].text).toContain(`1 call on ${UNKNOWN}`)
-  expect(done[1].text).toContain('Unknown delegatecall selector 0x12345678, 4 bytes')
+  expect(done[1].text).toContain('Unknown delegatecall 0x12345678')
   expect(done[2].text).toContain('6 calls')
   for (const [i, to] of MANY.entries()) expect(done[2].text).toContain(`${i + 1} ${call(to, i)} on ${to}`)
   await expectNoReviewWideLookupUi(p)
@@ -1727,9 +1727,9 @@ test.skipIf(!enabled)("before any wallet: calls decoded by their contracts' veri
   expect(text).toContain(`setRoutes✓ routes [(target ${PROXY}, weight 3), (target ${SAFE}, weight 9223372036854775808)] tag 0x`)
   expect(text).toContain(`rebalance✓ amounts [1, ${big}] to ${SAFE}`)
   expect(text).toContain(`1 call on ${PROXY}`)
-  // A contract Sourcify doesn't have stays unknown, marked on its own summary with its selector, target and bytes. One it
+  // A contract Sourcify doesn't have stays unknown, marked on its own summary with its target and bytes. One it
   // couldn't be asked about offers one Retry lookup, on that summary; nothing is said review-wide.
-  const UNVERIFIED_AT = 'Unknown call selector 0x12345678, 6 bytes'
+  const UNVERIFIED_AT = 'Unknown call 0x12345678abcd'
   let marks = await summaries(p)
   expect(marks.map(s => [s.undecoded, s.retry, s.verified])).toEqual([[false, 0, 3], [false, 0, 1], [true, 0, 0], [false, 1, 0]])
   expect(marks[2].text).toContain(UNVERIFIED_AT)
@@ -1801,9 +1801,9 @@ test.skipIf(!enabled)("before any wallet: calls decoded by their contracts' veri
   await q.go(`${app}#${await encodeBatch({ title: 'Reserve', created: Date.now(), txs: [{ ...ordinary, data: configure(9n) }], labels: {}, src: null })}`)
   await q.until(`document.querySelector('.change .verified')`, 'the call looked up')
   expect(seen.map(askedFor)).toEqual([`${ONE} ${VAULT} abi,compilation.name`])
-  await q.until("document.querySelector('.checklist .refresh:not(:disabled)')", 'the ordinary batch finished reading the Safe service')
-  expect(await q.js("return !!document.querySelector('.checklist tr.click, .checklist .disclose')")).toBe(false)
+  expect(await q.js("return !!document.querySelector('.checklist table')")).toBe(false)
   await q.click('Transaction details')
+  await q.until("document.querySelector('.transaction-details .refresh:not(:disabled)')", 'the ordinary batch finished reading the Safe service')
   expect(await q.js("return !!document.querySelector('#transaction-fields .kv') && !document.querySelector('.steps')")).toBe(true)
   await leave(q) // it reads the Safe service, as an ordinary batch does: the tests after this one count none
 }, 90_000)
@@ -2146,7 +2146,7 @@ test.skipIf(!enabled)('equal participants: each address bar holds every signatur
   await clean.click('Execute 2')
   await clean.confirmRpc('Execute')
   await clean.until(`document.querySelector('.card.sticky .executed')?.innerText.trim() === 'Executed all 2'`, 'both executed')
-  const finished = `return [document.querySelectorAll('.card.sticky button').length, [...document.querySelectorAll('table.list .tx-link')].map(e => e.dataset.tx)]`
+  const finished = `return [document.querySelectorAll('.workflow button, .share-action, .signed-head .tool').length, [...document.querySelectorAll('table.list .tx-link')].map(e => e.dataset.tx)]`
   const [buttons, sent] = await clean.js(finished) as [number, Hex[]]
   expect(buttons).toBe(0)
   expect(sent).toHaveLength(2)
@@ -2237,10 +2237,10 @@ test.skipIf(!enabled)('paste waits for owner reads without blocking a peer link 
     await p.click('Cancel')
     await p.until(`!document.querySelector('${field}')`, 'the field closed')
     // No button to read the Safes again: each row has its own, and coming back to the tab after a while reads them all.
-    expect(await p.js(`return [...document.querySelectorAll('.signature-panel button[aria-label]:not(.tap)')].map(b => b.getAttribute('aria-label'))`)).toEqual(['Connect wallet'])
+    expect(await p.js(`return [...document.querySelectorAll('.workflow button[aria-label]')].map(b => b.getAttribute('aria-label'))`)).toEqual(['Connect wallet'])
     // Its one Safe now has both signatures: executing is the step, and its row has no Execute of its own.
     expect(await p.js(`return [[...document.querySelectorAll('.card.sticky .step-label')].map(e => e.textContent), document.querySelectorAll('.checklist button.exec').length]`)).toEqual([['Connect', 'Execute'], 0])
-    expect(await p.js(`return [...document.querySelectorAll('.signed-head button')].map(b => b.innerText)`)).toEqual(['2 of 2 signed', 'Add signatures'])
+    expect(await p.js(`return [...document.querySelectorAll('.signed-head button')].map(b => b.innerText || b.ariaLabel)`)).toEqual(['2 of 2 signed', 'Add signatures', 'Transaction details'])
     await p.click('Batch details')
     expect(await p.js("return document.querySelector('#batch-verification button:last-child').innerText")).toBe('Copy signatures only')
     await p.click('Batch details')
@@ -2589,23 +2589,17 @@ test.skipIf(!enabled)('a signing link puts all expanded calls before transaction
   await p.go(`${app}#${await encodeBatch({ title: 'Reserves', created: Date.now(), txs: [tx], labels: {}, src: null, signing: 'link' })}`)
   const rows = `[...document.querySelectorAll('.calls > li')].map(li => li.innerText.replace(/\\s+/g, ' '))`
   await p.until(`document.querySelectorAll('.calls .verified').length === 12`, 'all twelve calls, decoded')
-  expect(await p.js("return document.querySelector('.review-jump').innerText")).toBe('12 calls')
+  expect(await p.js("return document.querySelector('h1').textContent")).toBe('12 calls')
   const url = await here(p)
-  await p.js("document.querySelector('.review-jump').click()")
-  await p.until(`document.activeElement.id === 'calls-heading' &&
-    document.activeElement.getBoundingClientRect().top < innerHeight &&
-    document.activeElement.getBoundingClientRect().top >= document.querySelector('.sticky').getBoundingClientRect().bottom`, 'a focused, visible call list')
-  expect(await here(p)).toBe(url)
-  await p.js("scrollTo({ top: 0, behavior: 'instant' })")
   // Keep the workflow in reach even when the decoded transaction is many screens tall.
   for (const width of [320, 375, 390, 600, 601, 680, 681, 1280]) {
     await p.cdp('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 1, mobile: false })
     const ordered = await p.js(`
       await document.fonts.ready
-      const panels = ['.batch', '.sticky', '.review-calls', '.checklist'].map(s => document.querySelector('main > ' + s))
+      const panels = ['.batch', '.review-calls', '.checklist'].map(s => document.querySelector('main > ' + s))
       return panels.every((el, i) => el && (!i || (panels[i - 1].nextElementSibling === el &&
         panels[i - 1].getBoundingClientRect().bottom <= el.getBoundingClientRect().top))) &&
-        panels[1].getBoundingClientRect().bottom <= innerHeight && document.documentElement.scrollWidth === document.documentElement.clientWidth
+        panels[0].getBoundingClientRect().bottom <= innerHeight && document.documentElement.scrollWidth === document.documentElement.clientWidth
     `)
     expect({ width, ordered }).toEqual({ width, ordered: true })
     const aligned = await p.js(`
@@ -2623,9 +2617,8 @@ test.skipIf(!enabled)('a signing link puts all expanded calls before transaction
       })`)
     expect({ width, aligned }).toEqual({ width, aligned: true })
   }
-  expect(await p.js("return !!document.querySelector('.batch-meta, .status-jump, .transactions-jump')")).toBe(false)
-  await p.js("document.querySelector('.transaction-toggle').focus()")
-  await p.until("document.activeElement.matches('.transaction-toggle') && document.activeElement.getBoundingClientRect().bottom <= innerHeight", 'visible transaction details after the long review')
+  await p.js("document.querySelector('.checklist .disclose').focus()")
+  await p.until("document.activeElement.matches('.checklist .disclose') && document.activeElement.getBoundingClientRect().bottom <= innerHeight", 'visible transaction details after the long review')
   await p.click('Transaction details')
   await p.click('View calls')
   await p.until("document.activeElement.matches('.change') && document.activeElement.getBoundingClientRect().top < innerHeight && document.activeElement.getBoundingClientRect().top >= document.querySelector('.sticky').getBoundingClientRect().bottom", 'the correct call list above the sticky action', 2500)
@@ -2636,7 +2629,7 @@ test.skipIf(!enabled)('a signing link puts all expanded calls before transaction
     return raw.getBoundingClientRect().top >= document.querySelector('.sticky').getBoundingClientRect().bottom
   `)).toBe(true)
   // The contract every call is made on is said once, above them; each line is its number and its call.
-  expect(await p.js(`return document.querySelector('.calls-head .grow').innerText.replace(/\\s+/g, ' ')`)).toBe(`Target ${VAULT}`)
+  expect(await p.js(`return document.querySelector('.calls-head .grow').innerText.replace(/\\s+/g, ' ')`)).toBe(`To ${VAULT}`)
   expect(await p.js(`return ${rows}`)).toEqual(calls.map((_, i) => `${i + 1} configureReserve✓ reserve ${VAULT} limit ${i}`))
   const more = `document.querySelector('.more-calls')`
   expect(await p.js(`return [${more}.innerText.trim(), ${more}.getAttribute('aria-expanded'), !!${more}.querySelector('svg')]`)).toEqual(['Show fewer', 'true', true])
@@ -2758,10 +2751,8 @@ test.skipIf(!enabled)('RPC consent keeps a protected preview unsigned, pins the 
     expect(await p.js("return document.querySelector('dialog bdi').textContent")).toBe(custom.url.host)
     expect(await p.js("return document.querySelector('dialog').outerHTML")).not.toMatch(/private-path|example-credential/)
     await checkNoOverflow(p, [1260, 720, 320, 390, 441])
-    // Just above the phone breakpoint, a wider switch would wrap the Safe address.
-    await p.until("document.querySelector('#calls-heading').textContent === 'Calls'", 'phone layout')
     const layout = () => p.js(`const card = document.querySelector('.review-calls').getBoundingClientRect()
-      return ['.calls-title .segs', '.call-sources .tap'].map(s => {
+      return ['.calls-tools .segs', '.call-sources .tap'].map(s => {
         const { left, top, width, height } = document.querySelector(s).getBoundingClientRect()
         return [left - card.left, top - card.top, width, height]
       })`)
@@ -2890,7 +2881,7 @@ test.skipIf(!enabled)('a viewer sees one non-owner notice for the entire batch i
     const p = await chrome.page()
     await p.go(app + '#' + await encodeBatch({ ...signingFixture(txs[0]), txs, signing }))
     await connect(p, EXECUTOR)
-    await p.until("document.querySelector('.viewer, .sticky')?.innerText.includes('Not an owner')", 'batch viewer status')
+    await p.until("document.querySelector('.sticky')?.innerText.includes('Not an owner')", 'batch viewer status')
     expect((await p.text()).match(/Not an owner/g)).toHaveLength(1)
     expect(await p.js("return document.querySelectorAll('.transactions .count').length")).toBe(3)
     await leave(p)
@@ -2915,7 +2906,7 @@ test.skipIf(!enabled)('pending and cached proposer access stay with Safe API whe
       document.querySelectorAll('.transactions .count').length === 3`, 'the next batch with three loaded Safes')
     if (!signing) await p.until(`${p.button('Propose 1 of 3')} && !document.querySelector('.transactions .ico.load')`, 'proposer access on the second network only')
     expect((await p.text()).match(/Not an owner/g)).toHaveLength(signing ? 1 : 2)
-    expect(await p.js("return !!document.querySelector('.batch.viewer')")).toBe(signing === 'link')
+    expect(await p.js("return document.querySelector('.batch-head > [role=status]')?.innerText")).toBe(signing ? 'Not an owner' : undefined)
     expect(await p.js("return !!document.querySelector('.transactions .ico.load')")).toBe(false)
     expect(await p.text()).not.toMatch(/Checking proposer access|Nothing left for you/)
   }
@@ -2954,19 +2945,19 @@ test.skipIf(!enabled)('a non-owner can forward the original link and changing ac
   await p.go(url)
   await p.until(p.button('2 of 3 signed'), 'two verified signatures')
   await connect(p, EXECUTOR)
-  await p.until("document.querySelector('.viewer .share-action:enabled')", 'forwarding without signing')
-  expect(await p.js("return [document.querySelector('.viewer .batch-tools [role=status]').innerText, document.querySelector('.viewer .share-action').innerText]")).toEqual(['Not an owner', 'Copy link'])
-  expect(await p.js("return !!document.querySelector('.sticky, .flow-stages, .share-action.glint, .signer')")).toBe(false)
+  await p.until("document.querySelector('.batch-head > [role=status]') && document.querySelector('.batch-tools .share-action:enabled')", 'forwarding without signing')
+  expect(await p.js("return [document.querySelector('.batch-head > [role=status]').innerText, document.querySelector('.batch-tools .share-action').innerText]")).toEqual(['Not an owner', 'Copy link'])
+  expect(await p.js("return !!document.querySelector('.flow-stages, .share-action.glint, .signer')")).toBe(false)
   expect(await p.js("return document.querySelector('header .account').textContent.trim()")).toBe(short(EXECUTOR.address))
   for (const width of [320, 390, 680, 681, 1280]) {
     await p.cdp('Emulation.setDeviceMetricsOverride', { width, height: 780, deviceScaleFactor: 1, mobile: false })
     const aligned = await p.js(`
       await document.fonts.ready
       const box = sel => document.querySelector(sel).getBoundingClientRect()
-      const title = box('.review-jump'), status = box('.batch-tools [role=status]'), copy = box('.share-action')
+      const status = box('.batch-head > [role=status]'), copy = box('.share-action'), details = box('.verify-toggle')
       const mid = r => r.top + r.height / 2
-      return Math.abs(mid(status) - mid(copy)) <= 1 && status.right < copy.left && copy.right < innerWidth &&
-        (innerWidth <= 680 ? title.bottom < copy.top && copy.height >= 44 : Math.abs(mid(title) - mid(copy)) <= 1)
+      return Math.abs(mid(status) - mid(copy)) <= 1 && Math.abs(mid(details) - mid(copy)) <= 1 && status.right < copy.left &&
+        copy.right <= details.left && details.right < innerWidth && (innerWidth > 680 || copy.height >= 38)
     `)
     expect({ width, aligned }).toEqual({ width, aligned: true })
   }
@@ -2978,7 +2969,7 @@ test.skipIf(!enabled)('a non-owner can forward the original link and changing ac
   await p.js("document.querySelector('header .account').click()")
   await connect(p, A4)
   await p.until(p.button('Sign transaction'), 'the remaining owner can sign')
-  expect(await p.js("return !!document.querySelector('.viewer, .menu')")).toBe(false)
+  expect(await p.js("return !!document.querySelector('.batch-head > [role=status], .menu')")).toBe(false)
   await connect(p, A0)
   expect(await p.js("return [...document.querySelectorAll('.flow-stages .step-label')].map(s => s.innerText)")).toEqual(['Connected', 'Signed', 'Share'])
   expect(await p.js(`return ${chips}`)).toEqual(before)
@@ -3005,11 +2996,11 @@ test.skipIf(!enabled)('a phone can forward a pending proof and retry the owner c
   expect(await copyLinkOf(p)).toBe(url)
   await connect(p, EXECUTOR)
   expect(await p.text()).not.toContain('Not an owner')
-  expect(await p.js("return !!document.querySelector('.viewer')")).toBe(false)
+  expect(await p.js("return !!document.querySelector('.batch-head > [role=status]')")).toBe(false)
   await restore()
   await p.click('Refresh')
   await p.until(p.button('1 of 3 signed'), 'a verified signature')
-  expect(await p.js("return document.querySelector('.viewer .batch-tools [role=status]').innerText")).toBe('Not an owner')
+  expect(await p.js("return document.querySelector('.batch-head > [role=status]').innerText")).toBe('Not an owner')
   expect(await p.text()).not.toContain('pending')
   expect(await here(p)).toBe(url)
   await leave(p)
@@ -3025,7 +3016,6 @@ test.skipIf(!enabled)('protected mobile batches keep the access code separate an
   await unlock(p, access.code)
   await p.until(p.button('3 of 3 signed'), 'the complete signature count')
   expect(await p.js("return [...document.querySelectorAll('.flow-stages .step-label')].map(s => s.innerText)")).toEqual(['Connect', 'Execute'])
-  expect(await p.text()).toContain('Ready to execute')
   expect(await p.text()).not.toContain('Copy access code')
   expect(await p.js("return !!document.querySelector('.batch [aria-label=\"Protected by an access code\"]')")).toBe(true)
   await p.click('Batch details')
@@ -3038,7 +3028,7 @@ test.skipIf(!enabled)('protected mobile batches keep the access code separate an
   expect((await openLink(access, forward.split('#')[1])).sigs).toBe(sigs)
   await connect(p, EXECUTOR)
   await p.until(p.button('Execute'), 'explicit execution')
-  expect(await p.js("return !!document.querySelector('.viewer')")).toBe(false)
+  expect(await p.js("return !!document.querySelector('.batch-head > [role=status]')")).toBe(false)
   expect(await p.js("return document.querySelectorAll('.flow-buttons button, button.exec').length")).toBe(1)
   expect(await here(p)).toBe(forward)
   await leave(p)
@@ -3123,7 +3113,7 @@ test.skipIf(!enabled)('a full Telegram message fits all 42 approvals, one more c
   await sender.cdp('Page.captureScreenshot', { clip: { x: 0, y: 0, width: 1, height: 1, scale: 1 } })
   await sender.until(sender.button('Save file with signatures'), 'the compact file action')
   expect(await sender.js(`return [...document.querySelectorAll('.flow-buttons button, .batch-tools .share-action')].map(b => [b.innerText, b.offsetHeight]).sort()`))
-    .toEqual([['Connect', 44], ['Save file', 44]])
+    .toEqual([['Connect', 44], ['Save file', 38]])
   expect(await here(sender)).toBe(url(MAX_MESSAGE + 1))
   await leave(sender)
   await leave(receiver)

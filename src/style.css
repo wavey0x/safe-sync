@@ -124,10 +124,10 @@ header { container-type: inline-size; background: var(--card); border-bottom: 1p
 .topbar, main.wide { max-width: 960px; }
 .topbar { height: 54px; padding-inline: calc(var(--pad) + 1px); display: flex; align-items: center; gap: 10px; }
 .topbar-tools { display: flex; flex: none; gap: 2px; }
-/* Center Settings and batch details on the same line, 10px inside the content edge. */
-.topbar-tools, .verify-toggle { margin-right: calc(10px - var(--button) / 2); }
-.topbar .icon-btn, .verify-toggle { width: var(--button); min-height: var(--button); }
-.topbar .icon-btn .icon, .verify-toggle .icon { width: 18px; height: 18px; }
+/* Settings, batch details and the last icon of the signature row share one centre line, 10px inside the content edge. */
+.topbar-tools { margin-right: calc(10px - var(--button) / 2); }
+.topbar .icon-btn { width: var(--button); min-height: var(--button); }
+.topbar .icon-btn .icon { width: 18px; height: 18px; }
 .brand { display: inline-flex; align-items: center; gap: 8px; margin-right: auto; white-space: nowrap; color: var(--fg); font: 660 17px/1.25 var(--mono); letter-spacing: -.065em; text-decoration: none; border-radius: var(--control); }
 .brand:hover { color: var(--fg); }
 .brand img { width: 27px; height: 27px; transition: transform .25s ease; }
@@ -278,6 +278,8 @@ button:not(.primary):has(.copy-confirm) { color: var(--good); }
 .copy-status { position: fixed; top: 0; }
 .info { background: transparent; border: 0; box-shadow: none; padding: 0; min-height: 24px; display: inline-grid; place-items: center; vertical-align: middle; color: var(--muted); width: 24px; height: 24px; border-radius: 50%; cursor: help; }
 .info .icon { width: 15px; height: 15px; }
+.term { background: transparent; border: 0; box-shadow: none; padding: 0; min-height: 30px; color: var(--muted); font-size: 12.5px; cursor: help; }
+.term:hover, .term:focus-visible { color: var(--fg); }
 .info:hover, .info:focus-visible { background: var(--chip); color: var(--fg); }
 /* Tooltips: one element, placed by app.ts above (or below) whatever [data-tip] is hovered or focused */
 .tip { position: fixed; left: 0; top: 0; z-index: 30; max-width: min(300px, calc(100vw - 16px)); padding: 6px 9px; border-radius: var(--control);
@@ -363,7 +365,7 @@ tr:hover .disclose, .disclose[aria-expanded=true] { color: var(--fg); background
   .in-card .menu { max-width: calc(100vw - 64px); }
 }
 @media (max-width: 680px) {
-  .topbar, .verify-toggle { --button: 44px; }
+  .topbar { --button: 44px; }
   .topbar-tools { gap: 0; }
   .menu > button { min-height: 44px; }
 }

@@ -453,7 +453,7 @@ ui('The header stays aligned when an executed batch moves Connect out of the car
         const box = sel => document.querySelector(sel)?.getBoundingClientRect(), mid = r => r.x + r.width / 2
         const brand = box('.brand'), repo = box('header a.icon-btn'), gear = box('[aria-label="Settings"]')
         const wallet = box('header .wallet > button'), issues = []
-        if (Math.abs(brand.left - box('.review-jump').left) > 1 || Math.abs(mid(gear) - mid(box('.verify-toggle'))) > 1) issues.push('card alignment')
+        if (Math.abs(brand.left - box('.flow-stages, .executed').left) > 1 || Math.abs(mid(gear) - mid(box('.verify-toggle'))) > 1) issues.push('card alignment')
         if (repo.width !== gear.width || repo.height !== gear.height || repo.top !== gear.top) issues.push('icon alignment')
         if (innerWidth <= 680 && (repo.width < 44 || repo.height < 44 || wallet?.height < 44)) issues.push('touch targets')
         if (brand.right > (wallet ?? repo).left || wallet?.right > repo.left || repo.right > gear.left || gear.right >= innerWidth) issues.push('overlap')
@@ -472,10 +472,8 @@ ui('The header stays aligned when an executed batch moves Connect out of the car
   expect(executed.anchors).toEqual(loading.anchors)
   expect(await p.js(`
     const style = sel => getComputedStyle(document.querySelector(sel))
-    const title = style('.batch'), progress = style('.sticky')
-    return title.borderTopWidth !== '0px' && title.borderTopColor === progress.borderBottomColor &&
-      title.borderTopColor !== style('.checklist').borderTopColor &&
-      document.querySelector('.batch').getBoundingClientRect().bottom === document.querySelector('.sticky').getBoundingClientRect().top
+    const edges = style('.batch')
+    return edges.borderTopWidth !== '0px' && edges.borderTopColor === edges.borderBottomColor && edges.borderTopColor !== style('.checklist').borderTopColor
   `)).toBe(true)
   await p.click('Connect wallet')
   await p.until("document.querySelector('header .account')", 'connected wallet')
@@ -808,15 +806,17 @@ async function phoneFlow(p: Page, labels: string[], current: string) {
     const issues = []
     const box = el => el.getBoundingClientRect()
     const mid = r => (r.left + r.right) / 2
-    const steps = [...document.querySelectorAll('.flow-stages .step-label')]
+    const steps = [...document.querySelectorAll('.flow-stages .step-label')], tools = box(document.querySelector('.batch-tools'))
     const buttons = [...document.querySelectorAll('.flow-buttons button')]
     const panel = box(document.querySelector('.flow-buttons'))
     const rects = buttons.map(box)
     if (steps.map(el => el.innerText).join() !== ${JSON.stringify(stages)}) issues.push('steps')
     if (buttons.map(el => el.innerText).join() !== ${JSON.stringify(labels.join())}) issues.push('actions')
     if (document.querySelectorAll('.wallet').length !== 1 || !document.querySelector('${current === 'Connect' ? '.workflow .connect' : 'header .account .avatar'}')) issues.push('wallet')
-    if (Math.abs(mid(box(steps[1].parentElement)) - mid(panel)) > 1) issues.push('Sign off center')
-    if (steps.some(el => box(el).bottom > panel.top)) issues.push('labels overlap actions')
+    if (steps.filter(el => box(el).width > 1).map(el => el.innerText).join() !== ${JSON.stringify(current)}) issues.push('more than the current step named')
+    const list = box(document.querySelector('.flow-stages'))
+    if (Math.abs(list.top + list.height / 2 - tools.top - tools.height / 2) > 1 || box(document.querySelector('.flow-stages li:last-child')).right > tools.left) issues.push('steps and tools')
+    if (Math.max(list.bottom, tools.bottom) > panel.top) issues.push('labels overlap actions')
     if (rects.some(r => r.top !== panel.top || r.height !== 44 || Math.abs(r.width - rects[0].width) > 1)) issues.push('button alignment')
     if (rects[0].left !== panel.left || rects.at(-1).right !== panel.right) issues.push('outer edges')
     for (const b of buttons) {
@@ -885,29 +885,27 @@ ui('Copy link confirms only a completed write, stays in place and never creates 
     return [path.animationName, path.strokeDasharray, !!document.querySelector('.manual-copy')]`)).toEqual(['none', 'none', false])
 }, 15_000)
 
-ui('Simulate and the call view switch share the title row on desktops, and the title and Safe rows on phones', async () => {
-  const tx: Tx = { chainId: SIMPLE_CHAIN_IDS[0], safe: sb.team, nonce: 0, to: sb.team, value: '0', data: '0x', operation: 0 }
+ui('Simulate and the call view switch sit beside the Safe on desktops and on a row above it on phones', async () => {
+  const tx: Tx = { chainId: SIMPLE_CHAIN_IDS[0], safe: sb.team, nonce: 0, to: ACCOUNTS[4].address, value: '0', data: '0x', operation: 0 }
   const p = await chrome.page()
   await p.go(app + '#' + await encodeBatch({ title: '', created: Date.now(), txs: [tx], labels: {}, src: null, signing: 'link' }))
   await p.until(p.button('Simulate'), 'the signing page controls')
   for (const width of [320, 390, 440, 441, 500, 600, 681, 1080]) {
     await p.cdp('Emulation.setTouchEmulationEnabled', { enabled: width <= 600 })
     await resize(p, width)
-    const aligned = await p.js(`
+    const issues = await p.js(`
       await document.fonts.ready
-      const box = s => document.querySelector(s).getBoundingClientRect()
-      const action = box('.simulate'), toggle = box('.calls-title .segs'), title = box('#calls-heading')
-      const label = box('.call-sources span'), addr = box('.call-sources .tap'), calls = box('.review-calls .change')
-      const mid = r => r.top + r.height / 2
-      if (innerWidth > 680) return toggle.right === calls.right && action.right <= toggle.left && title.right < action.left &&
-        [title, action].every(r => Math.abs(mid(r) - mid(toggle)) <= 1.5) && Math.max(toggle.bottom, title.bottom) <= label.top && addr.bottom <= calls.top
-      return action.left === toggle.left && action.right === toggle.right && toggle.right === calls.right &&
-        action.bottom <= toggle.top && toggle.top - action.bottom <= 4 &&
-        title.top >= action.top && title.bottom <= action.bottom && label.top >= toggle.top - 1 &&
-        label.bottom <= toggle.bottom + 1 && label.height < 22 &&
-        (addr.right <= toggle.left || addr.top >= toggle.bottom) && Math.max(toggle.bottom, addr.bottom) <= calls.top
+      const issues = [], box = s => document.querySelector(s).getBoundingClientRect(), mid = r => r.top + r.height / 2
+      const action = box('.simulate'), toggle = box('.calls-tools .segs'), calls = box('.review-calls .change')
+      const [from, to] = [...document.querySelectorAll('.review-calls .edge')].map(e => e.getBoundingClientRect())
+      const [safe, target] = ['.call-sources .tap', '.calls-head .tap'].map(box)
+      if (Math.abs(mid(action) - mid(toggle)) > 1.5 || action.right > toggle.left || Math.abs(toggle.right - calls.right) > 1.5) issues.push('controls')
+      if (from.left !== calls.left || from.left !== to.left || Math.abs(safe.left - target.left) > 1 || Math.abs(safe.width - target.width) > 1) issues.push('From and To')
+      if (safe.bottom > target.top || safe.left < from.left + 40) issues.push('address column')
+      if (innerWidth > 680 ? safe.right > action.left || Math.abs(mid(safe) - mid(toggle)) > 1.5 : toggle.bottom > safe.top) issues.push('Safe row')
+      return issues
     `)
-    expect({ width, aligned }).toEqual({ width, aligned: true })
+    expect({ width, issues }).toEqual({ width, issues: [] })
   }
 })
 
@@ -922,14 +920,12 @@ ui('Phone actions stay aligned from connect to copy and a recipient can forward 
   const start = await phoneFlow(p, ['Connect', 'Copy link'], 'Connect')
   expect(start.issues).toEqual([])
   expect(await p.js(`
-    const header = document.querySelector('.batch')
-    const jump = header.querySelector('h1 button[aria-controls="calls-heading"]')
+    const header = document.querySelector('.batch'), title = header.querySelector('h1')
     const details = header.querySelector('button[aria-label="Batch details"]')
-    return [jump.innerText.trim(), jump.ariaLabel, details.ariaExpanded, header.querySelector('#batch-verification').hidden,
-      !!header.querySelector('.batch-meta, .status-jump, .transactions-jump'),
-      header.querySelector('.title-row').getBoundingClientRect().bottom === document.querySelector('.sticky').getBoundingClientRect().top]
-  `)).toEqual(['1 call', '1 call. Review calls', 'false', true, false, true])
-  await p.js("document.querySelector('.review-jump').focus()")
+    return [title.textContent, title.offsetWidth, details.ariaExpanded, header.querySelector('#batch-verification').hidden,
+      header.previousElementSibling === null]
+  `)).toEqual(['1 call', 1, 'false', true, true])
+  await p.js("document.querySelector('.share-action').focus()")
   await keys(p, 'Tab', 9)
   expect(await p.js("return document.activeElement.matches('.verify-toggle')")).toBe(true)
   await keys(p, 'Enter', 13)
@@ -938,8 +934,6 @@ ui('Phone actions stay aligned from connect to copy and a recipient can forward 
   expect(await p.js("return document.activeElement.matches('.fingerprint')")).toBe(true)
   await keys(p, 'Escape', 27)
   expect(await p.js("return document.activeElement.matches('.verify-toggle') && document.querySelector('#batch-verification').hidden")).toBe(true)
-  await keys(p, 'Tab', 9)
-  expect(await p.js("return document.activeElement.matches('.workflow .connect')")).toBe(true)
   expect(await p.js("return location.href")).toBe(link)
   await p.click('Connect wallet')
   await p.until(p.button('Sign transaction'), 'one transaction to sign')
@@ -955,7 +949,7 @@ ui('Phone actions stay aligned from connect to copy and a recipient can forward 
   const recipient = await chrome.page()
   await resize(recipient, 320)
   await recipient.go(signed)
-  await recipient.until(recipient.button('Copy link with signatures'), 'the received signature')
+  await recipient.until("document.querySelector('.flow-buttons .share-action:enabled')", 'the received signature and its steps')
   for (const width of [320, 351, 375, 390, 430, 680]) {
     await resize(recipient, width)
     const { issues } = await phoneFlow(recipient, ['Connect', 'Copy link'], 'Connect')
@@ -977,18 +971,17 @@ ui('Phone actions stay aligned from connect to copy and a recipient can forward 
   await click(recipient, '.identity .nonce')
   await click(recipient, '.identity .chain-name')
   expect(await recipient.js(`
-    const nonce = document.querySelector('.identity .nonce'), toggle = document.querySelector('.transaction-toggle')
-    return [!!nonce.closest('button, [role=button]'), !!document.querySelector('.checklist .disclose'),
-      toggle.ariaExpanded, document.querySelector('#transaction-fields').hidden,
+    const nonce = document.querySelector('.identity .nonce'), toggle = document.querySelector('.checklist .disclose')
+    return [!!nonce.closest('button, [role=button]'), toggle.ariaLabel, toggle.ariaExpanded, !!document.querySelector('#transaction-fields'),
       toggle.getBoundingClientRect().top >= document.querySelector('.calls').getBoundingClientRect().bottom]
-  `)).toEqual([false, false, 'false', true, true])
-  await recipient.js("document.querySelector('.transaction-toggle').focus()")
+  `)).toEqual([false, 'Transaction details', 'false', false, true])
+  await recipient.js("document.querySelector('.checklist .disclose').focus()")
   await keys(recipient, 'Enter', 13)
   expect(await recipient.js(`
     const panel = document.querySelector('#transaction-fields')
-    return [document.activeElement.ariaExpanded, panel.hidden, !!document.querySelector('.transaction-details .refresh'),
+    return [document.activeElement.ariaExpanded, !!document.querySelector('.transaction-details .refresh'),
       panel.innerText.includes('${safeTxHash(tx)}'), !!panel.querySelector('.steps'), !!document.querySelector('.checklist .details')]
-  `)).toEqual(['true', false, true, true, false, false])
+  `)).toEqual(['true', true, true, false, false])
   // Let focus and resize finish scrolling before the click. Scrolling dismisses tooltips.
   await recipient.js(`const b = document.querySelector('[aria-label="Copy safeTxHash"]')
     b.focus()
@@ -1005,7 +998,7 @@ ui('Phone actions stay aligned from connect to copy and a recipient can forward 
     return [b.matches('.copy.ok'), b.dataset.tip, !!document.querySelector('.tip.on'), document.querySelector('.copy-status').textContent]`))
     .toEqual([true, 'Copy safeTxHash', false, 'Copied!'])
   await recipient.click('Transaction details')
-  expect(await recipient.js("return document.querySelector('#transaction-fields').hidden")).toBe(true)
+  expect(await recipient.js("return !!document.querySelector('#transaction-fields')")).toBe(false)
   expect(await recipient.js('return location.href')).toBe(signed)
 }, 30_000)
 
@@ -1028,8 +1021,10 @@ ui('Desktop signing keeps one wallet, aligned actions, and one expandable tally 
         const all = selector => [...document.querySelectorAll(selector)]
         if (all('.wallet').length !== 1 || !document.querySelector('${labels[0] === 'Connect' ? '.workflow .connect' : 'header .account .avatar'}')) issues.push('wallet')
         if (all('.checklist table, .checklist .count').length || all('.batch .method').length !== 1 || all('.signature-counts').length !== 1) issues.push('duplicate summary')
-        if (all('.batch-meta, .status-jump, .transactions-jump').length ||
-            rect(document.querySelector('.batch .title-row')).bottom !== rect(document.querySelector('.batch')).bottom) issues.push('space below title')
+        if (!aligned([...all('.flow-stages .step-n'), ...all('.batch-tools > *')])) issues.push('steps and tools')
+        // The ⓘ and the row's last control end on one centre line.
+        const centre = e => rect(e).left + rect(e).width / 2
+        if (Math.abs(centre(document.querySelector('.verify-toggle')) - centre(document.querySelector('.signed-head .disclose'))) > 1) issues.push('right edge')
         const buttons = all('.flow-buttons button')
         if (buttons.map(b => b.innerText).join() !== ${JSON.stringify(labels.join())}) issues.push('wrong actions')
         // Each action starts at its own step's left edge, directly beneath it.
@@ -1040,9 +1035,9 @@ ui('Desktop signing keeps one wallet, aligned actions, and one expandable tally 
         }
         if (!aligned(all('.flow-stages .step-n')) || !aligned(buttons)) issues.push('step alignment')
         if (buttons.length === 2 && Math.abs(rect(buttons[0]).width - rect(buttons[1]).width) > 1) issues.push('button widths')
-        if (!aligned(all('.identity .chain-name, .identity .copy, .identity .nonce, .signed-head .tool, .signature-counts'))) issues.push('Safe row')
-        if (rect(document.querySelector('.review-calls')).top > 280) issues.push('extra rows before calls')
-        if (all('html, .workflow, .flow-buttons, .signer-line, .identity, .signed-head').some(el => el.scrollWidth > el.clientWidth + 1)) issues.push('overflow')
+        if (!aligned(all('.identity .chain-name, .identity .copy, .identity .nonce, .signed-head > *'))) issues.push('Safe row')
+        if (rect(document.querySelector('.review-calls')).top > 200) issues.push('extra rows before calls')
+        if (all('html, .workflow, .flow-buttons, .identity').some(el => el.scrollWidth > el.clientWidth + 1)) issues.push('overflow')
         return issues
       `)
       expect({ labels, width, issues }).toEqual({ labels, width, issues: [] })
@@ -1063,7 +1058,7 @@ ui('Desktop signing keeps one wallet, aligned actions, and one expandable tally 
   await keys(p, 'Tab', 9)
   expect(await p.js("return document.activeElement.matches('[aria-label=\"Settings\"]')")).toBe(true)
   await keys(p, 'Tab', 9)
-  expect(await p.js("return document.activeElement.matches('.review-jump')")).toBe(true)
+  expect(await p.js("return document.activeElement.matches('.workflow [aria-label=\"Sign transaction\"]')")).toBe(true)
   await p.click('Sign transaction')
   await p.confirmRpc('Sign')
   await p.until(p.button('Copy signed link'), 'the link with a new signature')
@@ -1139,7 +1134,6 @@ ui('The compact file controls import a payload, reopen a batch and add signature
   expect(await p.js("return [...document.querySelectorAll('.transactions .count')].map(el => el.ariaLabel)"))
     .toEqual(['1 of 2 signatures', '1 of 2 signatures', '1 of 1 signatures'])
   expect(await p.js("return !!document.querySelector('.sticky [role=progressbar]')")).toBe(false)
-  expect(await p.js("return !!document.querySelector('.batch-meta, .status-jump, .transactions-jump')")).toBe(false)
   expect(await p.js("return !!document.querySelector('.transactions tr:last-child .exec:enabled')")).toBe(true)
   expect(await p.js("return [...document.querySelectorAll('.transactions .ico.done')].map(el => el.ariaLabel)")).toEqual(Array(3).fill('You signed this'))
   expect(await p.js("return document.querySelector('.transactions').innerText")).not.toMatch(/You signed|No data|ABI verified|Simulation passed/)
@@ -1163,10 +1157,6 @@ ui('The compact file controls import a payload, reopen a batch and add signature
   expect(await p.js("return document.activeElement.matches('.verify-toggle[aria-expanded=false]') && document.querySelector('#batch-verification').hidden")).toBe(true)
   await resize(p, 320)
   await p.until("document.querySelector('header .account')", 'the mobile wallet')
-  const beforeReview = await p.js('return location.href')
-  await click(p, '.batch .review-jump')
-  expect(await p.js('return document.activeElement.id')).toBe('calls-heading')
-  expect(await p.js('return location.href')).toBe(beforeReview)
   await p.click('Batch details')
   expect(await p.js("return document.querySelector('.fingerprint').innerText")).toBe(fingerprint)
   expect(await p.text()).toContain('Copy signatures only')

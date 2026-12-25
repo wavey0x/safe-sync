@@ -2473,7 +2473,7 @@ function reviewOf(tx: Tx) {
   return result
 }
 const retryLookup = (s: Step, tx: Tx) => verified.lookup(tx.chainId, s.target, s.data, lookupAllowed(), true, s.op === 0 ? tx.safe : undefined)
-const lookupChoice = () => html`<button class="ghost" aria-label="Decode with Sourcify" data-tip="Sourcify receives only chain IDs and contract addresses. For a missing Safe proxy, your RPC may be asked for code and storage."
+const lookupChoice = () => html`<button class="ghost text-btn" aria-label="Decode with Sourcify" data-tip="Sourcify receives only chain IDs and contract addresses. For a missing Safe proxy, your RPC may be asked for code and storage."
   @click=${() => { S.allowLookup = true; verified.beginReview(); update() }}>Decode</button>`
 const decoding = (s: Step) => s.look?.state === 'idle' || s.look?.state === 'loading'
 /** "exact match": Sourcify matched the deployed code including its metadata; "match": all but the metadata. */
@@ -2714,7 +2714,7 @@ function ownerSummary(s: Step, name: NonNullable<ReturnType<typeof ownerChange>>
   </div>`
 }
 
-function callSummary(s: Step, labels: Record<string, string>, safe: string | undefined, mark: TemplateResult | undefined, showPrevious: boolean, d?: DifferenceView) {
+function callSummary(s: Step, labels: Record<string, string>, safe: string | undefined, mark: TemplateResult | undefined, showPrevious: boolean, d?: DifferenceView, lookup?: TemplateResult) {
   const name = ownerChange(s, safe)
   if (name && mark && (!d || s.args[d.arg].name === '_threshold')) return ownerSummary(s, name, labels, mark, showPrevious, d)
   const value = s.value ? html` <span class="muted">with</span> ${s.value.toString()} wei` : nothing
@@ -2728,8 +2728,8 @@ function callSummary(s: Step, labels: Record<string, string>, safe: string | und
     ? html`${decoding(s) ? busyLine(s.op === 1 ? 'Decoding delegatecall…' : 'Decoding…')
       : s.look?.state === 'deferred' ? html`<b class=${s.op === 1 ? 'bad' : 'muted'} data-tip=${s.look.why}>${s.op === 1 ? 'Delegatecall · not decoded' : 'Not decoded'}</b>`
       : html`<b class=${s.look?.state === 'error' ? 'warn' : 'bad undecoded'} data-tip=${s.look?.why ?? SELECTOR_TIP}>${s.op === 1 ? 'Unknown delegatecall' : 'Unknown call'}</b>`}
-      <span class="muted">selector</span> ${s.raw.slice(0, 10)}<span class="muted">, ${(s.raw.length - 2) / 2} bytes</span>${copyButton(s.raw, 'Copy bytes')}
-      ${s.raw.length > 10 && !decoding(s) ? html`<div class="unknown-bytes mono wrap" tabindex="0" role="group" aria-label="Call data">${s.raw}</div>` : nothing}`
+      ${decoding(s) ? nothing : html`${lookup}${copyButton(s.raw, 'Copy bytes')}
+        <div class="unknown-bytes mono wrap" tabindex="0" role="group" aria-label="Call data">${s.raw}</div>`}`
     : s.nested ? html`${operation}${nestedToggle(s.fn, s.nested.calls)}`
     : html`${operation}<span class="fn">${s.fn}</span>${expanded ? nothing
         : arg ? html`(<span class="muted">${arg.name}</span> ${argView(arg.param, arg.value, c)})` : s.from ? '()' : nothing}`
@@ -2745,11 +2745,12 @@ function callList(list: Step[], txs: Tx[], labels: Record<string, string>, share
     const path = parent + (i + 1)
     const d = difference?.index === i ? difference : undefined
     const { mark, details } = verification(s, path, txs, labels, showPrevious, d)
+    const lookup = s.look?.state === 'error' ? html`<button class="ghost text-btn" @click=${() => txs.forEach(tx => void retryLookup(s, tx))}>Retry lookup</button>`
+      : s.look?.offer ? lookupChoice() : undefined
     return html`<li class=${d ? 'difference' : nothing} tabindex=${d ? '-1' : nothing}>
       ${numbered ? html`<span class="n" aria-hidden="true">${i + 1}</span>` : nothing}
       <div class="call">
-        <div class="call-line">${callSummary(s, labels, parent ? undefined : txs[0].safe, mark, showPrevious, d)}
-          ${s.look?.state === 'error' ? html`<button class="ghost" @click=${() => txs.forEach(tx => void retryLookup(s, tx))}>Retry lookup</button>` : s.look?.offer ? lookupChoice() : nothing}</div>
+        <div class="call-line">${callSummary(s, labels, parent ? undefined : txs[0].safe, mark, showPrevious, d, lookup)}</div>
         ${sharedTarget ? nothing : html`<div class="on"><span class="muted">on</span> <span>${tapAddr(s.target, labels)}</span></div>`}
         ${details}
         ${s.nested ? callList(s.nested.calls, txs, labels, s.fn === 'multicall', { parent: path + '.' }) : nothing}
@@ -2863,8 +2864,8 @@ function reviewView(txs: Tx[], labels: Record<string, string>) {
     () => reviewContent(txs, labels, reviewed, new Set(checked), partial))
   const view = (raw: boolean, label: string) => html`<button class=${S.raw === raw ? 'seg on' : 'seg'} aria-pressed=${S.raw === raw} @click=${() => { S.raw = raw; update() }}>${label}</button>`
   return html`<section class=${S.mode === 'batch' ? 'card review-calls' : 'review-calls'} aria-labelledby="calls-heading">
-    <div class="title-row calls-title">
-      <h2 id="calls-heading" tabindex="-1">${S.mode === 'batch' && narrow.matches ? 'Calls' : 'Contract calls'}</h2>
+    <h2 id="calls-heading" class="sr-only">Contract calls</h2>
+    <div class="calls-tools">
       ${S.mode === 'batch' ? simulationAction() : nothing}
       <span class="segs mini" role="group" aria-label="Show calls as">${view(false, 'Decoded')}${view(true, 'Raw')}</span>
     </div>
@@ -2907,7 +2908,7 @@ function reviewContent(txs: Tx[], labels: Record<string, string>, reviewed: Retu
       scopes.get(tx.safe)!.push(tx)
     }
     const self = target && safes.size === 1 && target === tx.safe
-    return html`<div class="change" tabindex="-1" role="group" aria-label=${S.raw ? 'Raw transaction data' : plural(n, 'call')}
+    return html`<div class=${groups.length > 1 ? 'change' : 'change only'} tabindex="-1" role="group" aria-label=${S.raw ? 'Raw transaction data' : plural(n, 'call')}
         data-transactions=${g.txs.map(reviewId).join(' ')}>
       ${g.conflict ? html`<strong class="warn">Different decodings</strong>` : nothing}
       ${difference ? html`<div class="difference-note small">
@@ -2918,7 +2919,7 @@ function reviewContent(txs: Tx[], labels: Record<string, string>, reviewed: Retu
       ${S.raw && g.txs.some(t => reviewOf(t).unresolved) ? html`<div class="small warn">Unverified calls · ${g.txs.filter(t => reviewOf(t).unresolved).map(t => transactionLabel(t, txs)).join(', ')}</div>` : nothing}
       ${S.mode === 'batch' && !target && !scoped ? nothing : html`<div class="calls-head">
         <span class="grow">${!S.raw && groups.length === 1 && !repeated && target
-          ? html`<span class="muted">Target</span> ${self ? 'Safe' : tapAddr(target, labels)}`
+          ? html`<span class="muted edge">To</span>${self ? 'This Safe' : tapAddr(target, labels)}`
           : html`<b>${S.raw ? `${operation} · ${tx.value} wei` : plural(n, 'call')}</b>${self ? ' on Safe' : target ? html` <span class="muted">on</span> ${tapAddr(target, labels)}` : nothing}`}</span>
         ${scoped ? html`<div class="targets">${[...scopes].map(([safe, rows]) => html`
           ${safes.size > 1 ? html`<span class="target-safe">${tapAddr(safe, labels)}</span>` : nothing}
@@ -2937,8 +2938,8 @@ function reviewContent(txs: Tx[], labels: Record<string, string>, reviewed: Retu
     </div>`
   })
   return html`
-    <div class="call-sources small muted">
-      <span>From ${safes.size === 1 ? 'Safe' : 'Safes'}</span>
+    <div class="call-sources">
+      <span class="muted edge">From</span>
       <div>${[...safes].map(a => tapAddr(a, {}))}</div>
     </div>
     ${groupViews}`
@@ -3853,9 +3854,9 @@ function executedView() {
   </div>`
 }
 
-function rowIcon(r: Row, st: ReturnType<typeof status>) {
+function rowIcon(r: Row, st: ReturnType<typeof status>, single = false) {
   if (r === S.current) return mark('now', r.phase ?? 'Working on this Safe')
-  if (st.kind === 'executed') return mark('done', 'Executed', '✓') // done for everyone, whoever signed
+  if (st.kind === 'executed') return single ? nothing : mark('done', 'Executed', '✓') // done for everyone, whoever signed
   if (r.execHash) return mark('load', 'Executing…')
   if (st.kind === 'blocked') return mark('warn', st.detail ?? st.text, '!')
   if (r.uploadError) return mark('pending failed', r.uploadError)
@@ -3866,8 +3867,9 @@ function rowIcon(r: Row, st: ReturnType<typeof status>) {
   if (r.proposing || (mine(r) && r.sigs[S.account.toLowerCase()].uploading)) return mark('pending', 'Uploading to the Safe service…')
   if (approving(r)) return r.unconfirmed?.[S.account.toLowerCase()] ? mark('pending failed', `Approval sent, not confirmed: ${r.unconfirmed[S.account.toLowerCase()]}`)
     : mark('pending', 'Approval sent: waiting for the chain to confirm it')
-  if (mine(r)) return r.svc === 'ok' && !r.sigs[S.account.toLowerCase()].posted ? mark('pending', 'Signed, not in the Safe service yet')
-    : mark('done', r.mode === 'onchain' ? 'You approved this on-chain' : 'You signed this', '✓')
+  if (mine(r) && r.svc === 'ok' && !r.sigs[S.account.toLowerCase()].posted) return mark('pending', 'Signed, not in the Safe service yet')
+  if (single) return nothing // the steps say the rest
+  if (mine(r)) return mark('done', r.mode === 'onchain' ? 'You approved this on-chain' : 'You signed this', '✓')
   if (proposedByMe(r)) return mark('done', 'You proposed this', '✓')
   if (canSign(r)) return mark('todo', r.mode === 'onchain' ? 'Needs your approval' : 'Needs your signature')
   if (canPropose(r)) return mark('todo', 'Not proposed yet: you can, as a proposer')
@@ -3897,7 +3899,7 @@ function sigCount(r: Row, st: ReturnType<typeof status>) {
  */
 function readyCell(r: Row, st: ReturnType<typeof status>, own: boolean, single: boolean) {
   const n = validSigs(r).length, t = r.threshold!
-  const count = single ? html`<span class="good">Ready to execute</span>`
+  const count = single ? nothing // the Execute step says it
     : sigCount(r, { ...st, text: `${n}/${t}`, detail: `${n} of ${t} ${r.mode === 'onchain' ? 'approvals on-chain' : 'signatures'}: ready to execute` })
   if (S.execQueue.has(r)) return html`${count} <i class="small muted">queued</i>`
   if (!S.account) return count
@@ -3912,6 +3914,10 @@ const info = (tip: string, more?: { href: string; text: string }) => html`<butto
   data-tip=${tip} data-tip-href=${more?.href ?? nothing} data-tip-more=${more?.text ?? nothing}
   @click=${(e: Event) => showTip(e.currentTarget as HTMLElement)}>${icon('info')}</button>`
 
+/** A word whose details are in its tooltip. */
+const term = (text: string, tip: string) => html`<button class="term" aria-description=${tip} data-tip=${tip}
+  @click=${(e: Event) => showTip(e.currentTarget as HTMLElement)}>${text}</button>`
+
 type StepAt = 'todo' | 'now' | 'done'
 /** A step's number, a check once it's done. */
 const stepMark = (n: number, state: StepAt) => html`<span class=${`step-n ${state}`} aria-hidden="true">${state === 'done' ? '✓' : n}</span>`
@@ -3921,13 +3927,14 @@ const SHARE_TIP = 'Signing sends nothing: your signature is only in this link an
 const STEP_DONE = { Connect: 'Connected', Sign: 'Signed', Approve: 'Approved', Propose: 'Proposed', Share: 'Share', Execute: 'Execute' }
 /** What an owner or proposer does here. Only a link that carries its signatures needs sharing afterwards. */
 type Flow = { name: 'Sign' | 'Approve' | 'Propose'; sign: StepAt; share?: StepAt; action: unknown }
-type FlowStep = { name: keyof typeof STEP_DONE; state: StepAt }
+type FlowStep = { name: keyof typeof STEP_DONE; state: StepAt; note?: string }
 
 function workflow(steps: FlowStep[]) {
   return html`<ol aria-label="Progress" class="flow-stages">
-    ${steps.map(({ name, state }, i) => html`<li class=${state} aria-current=${state === 'now' ? 'step' : nothing}>
+    ${steps.map(({ name, state, note }, i) => html`<li class=${state} aria-current=${state === 'now' ? 'step' : nothing}>
       ${stepMark(i + 1, state)}
       <span class="step-label">${state === 'done' ? STEP_DONE[name] : name}</span>
+      ${note ? html`<span class="step-note small muted" role="status">${note}</span>` : nothing}
       ${state === 'done' && name === 'Share' ? html`<span class="sr-only"> complete</span>` : nothing}
     </li>`)}
   </ol>`
@@ -3987,14 +3994,16 @@ function shareStatus() {
 /** The steps, each with its action beneath its own name. On a phone the actions share a row below them. */
 function signaturePanel({ flow, execute, note }: { flow?: Flow; execute?: TemplateResult; note?: string }) {
   const steps: FlowStep[] = [{ name: 'Connect', state: S.account ? 'done' : 'now' }]
-  if (flow) steps.push({ name: flow.name, state: flow.sign })
+  const action = !S.account ? walletButton('card', true) : execute ?? flow?.action
+  // Beside the button while there is one, then beside the step it finished.
+  const settled = !action && note
+  if (flow) steps.push({ name: flow.name, state: flow.sign, note: settled || undefined })
   if (flow?.share) steps.push({ name: 'Share', state: flow.share })
   if (execute) steps.push({ name: 'Execute', state: S.account ? 'now' : 'todo' })
-  const action = !S.account ? walletButton('card', true) : execute ?? flow?.action
-  return html`<div class="signature-panel workflow" style=${`--steps: ${steps.length}`}>
+  return html`<div class="workflow" style=${`--steps: ${steps.length}`}>
     ${workflow(steps)}
-    ${action || note || flow?.share ? html`<div class="flow-buttons">
-      ${action || note ? html`<div class=${S.account ? 'flow-act second' : 'flow-act'}>${action}${note ? html`<span class="small muted" role="status">${note}</span>` : nothing}</div>` : nothing}
+    ${action || flow?.share ? html`<div class="flow-buttons">
+      ${action ? html`<div class=${S.account ? 'flow-act second' : 'flow-act'}>${action}${note ? html`<span class="small muted" role="status">${note}</span>` : nothing}</div>` : nothing}
       ${flow?.share ? shareButton(flow.share, !action) : nothing}
     </div>` : nothing}
     ${flow?.share ? shareStatus() : nothing}
@@ -4005,7 +4014,7 @@ function signaturePanel({ flow, execute, note }: { flow?: Flow; execute?: Templa
  * A single transaction has one tally. For several, count distinct signers here and
  * keep each threshold on its own row. Owners may have signed only a subset.
  */
-function signersHead(identity?: TemplateResult, statusLine?: TemplateResult) {
+function signersHead(mode: Signing, identity?: TemplateResult, statusLine?: TemplateResult, more?: TemplateResult) {
   const rows = S.rows, labels = S.batch?.labels ?? {}, adding = S.adding || !!S.pasted.trim()
   const pending = rows.reduce((n, r) => n + (r.owners ? 0 : Object.keys(r.sigs).length), 0)
   const by = new Map<string, { owner: string; n: number }>()
@@ -4019,7 +4028,7 @@ function signersHead(identity?: TemplateResult, statusLine?: TemplateResult) {
   }
   const expanded = S.showSigners
   const count = pending && rows.length === 1 ? `${pending} pending` : !by.size && rows.some(r => r.threshold === undefined) ? 'Signatures'
-    : rows.length === 1 ? `${by.size} of ${rows[0].threshold} signed` : plural(by.size, 'signer')
+    : rows.length === 1 ? `${by.size} of ${rows[0].threshold} ${mode === 'onchain' ? 'approved' : 'signed'}` : plural(by.size, 'signer')
   const signers = by.size ? html`<span id="signers" class="signers" role="group" aria-label="Signed by" aria-live="polite" ?hidden=${!expanded}>
     ${expanded ? [...by].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, x]) =>
       html`<span class="signer">${tapAddr(x.owner, labels, 'signer')}${x.n < rows.length ? html`<span class="muted small" data-tip=${`Signed ${x.n} of ${rows.length} transactions`}>${x.n}/${rows.length}</span>` : nothing}</span>`) : nothing}
@@ -4033,9 +4042,10 @@ function signersHead(identity?: TemplateResult, statusLine?: TemplateResult) {
           ? html`<button class="ghost signer-toggle" aria-expanded=${expanded} aria-controls="signers"
             @click=${() => { S.showSigners = !S.showSigners; update() }}>${count}${icon('down')}</button>`
           : count}</span>
-        <button class=${adding ? 'ghost tool on' : 'ghost tool'} aria-expanded=${adding} aria-label=${addLabel}
-          data-tip=${adding ? nothing : room ? 'Add signatures locally. Imported signatures stay in this tab.' : 'Add signatures sent to you: paste a link or a signature. Opening a signed link in this browser adds them too.'}
-          @click=${addSignatures}>${icon('plus')}${addLabel}</button>
+        ${mode === 'link' && !rows.every(r => status(r).kind === 'executed') ? html`<button class=${adding ? 'ghost tool on' : 'ghost tool'} aria-expanded=${adding} aria-label=${addLabel}
+          data-tip=${adding ? 'Cancel' : room ? 'Add signatures. They stay in this tab.' : 'Add signatures from a link'}
+          @click=${addSignatures}>${icon('plus')}</button>` : nothing}
+        ${more}
       </div>
     </div>
     ${statusLine}
@@ -4148,11 +4158,12 @@ function progressView(role: 'participant' | 'viewer' | undefined) {
       : html`<button class=${queueable.length && !busy ? 'glint' : nothing} ?disabled=${!queueable.length || busy}
           data-tip=${queueable.length ? nothing : 'Nothing can execute yet: each Safe\'s row says why'}
           @click=${() => queueExecutions(queueable)}>${S.waiting ? 'Waiting for wallet…' : `Execute${queueable.length > 1 ? ` ${queueable.length}` : ''}`}</button>`
-  return { shares: !!flow?.share, finished: allExecuted, view: html`
-  ${allExecuted ? executedView() : flow || exec || !S.account ? html`${signaturePanel({ flow, execute: exec, note })}${S.signing ? signingNow : nothing}`
+  return { shares: !!flow?.share, finished: allExecuted,
+  bar: allExecuted ? executedView() : flow || exec || !S.account ? signaturePanel({ flow, execute: exec, note })
     : undecided ? nothing
-    : role === 'participant' ? html`<div class="muted">Nothing left for you to ${sign}</div>`
-    : role === 'viewer' ? html`<div class="muted small" role="status">Not an owner</div>` : nothing}
+    : role === 'participant' ? html`<div class="muted small" role="status">Nothing left for you to ${sign}</div>`
+    : role === 'viewer' ? html`<div class="muted small" role="status">Not an owner</div>` : nothing,
+  below: html`${!allExecuted && S.signing ? signingNow : nothing}
   ${!allExecuted && (waitText || executed || offerQueue || (!exec && S.executing)) ? html`<div class="row small execution-row">
     <div class="grow stack">
       ${waitText ? busyLine(waitText) : nothing}
@@ -4202,10 +4213,6 @@ function pendingView(p: Pending) {
 }
 
 // The URL fragment holds the batch. Move focus without navigating or changing that fragment.
-function reviewCalls() {
-  focusReview(document.getElementById('calls-heading'))
-}
-
 function batchView() {
   if (S.pending) return pendingView(S.pending)
   if (S.loadError) return html`<section class="card invalid-batch">
@@ -4215,7 +4222,7 @@ function batchView() {
   </section>`
   if (!S.batch) return html`<section class="card">${busyLine('Checking batch…')}</section>`
   const b = S.batch, mode = signingOf(b), method = SIGNING_TEXT[mode]
-  const compact = mode === 'link' && S.rows.length === 1
+  const compact = S.rows.length === 1
   const about = room ? `${ROOM_TIP} Your RPC sees calldata. Expires ${new Date(room.expires).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}.`
     : S.privatePage ? PROTECTED_TIP : method.signer ?? method.about
   const url = mode === 'link' ? '' : `${base()}#${S.encoded}`
@@ -4231,54 +4238,45 @@ function batchView() {
   const role = S.account && S.rows.some(r => isOwner(r, S.account) || isDelegate(r, S.account!) || proposedByMe(r))
     ? 'participant' : nonOwnerWhileCollecting() ? 'viewer' : undefined
   const records = S.rows.map(r => signingRecord(r, b, own, compact, shared, role === 'viewer'))
-  const viewer = mode === 'link' && role === 'viewer'
-  const progress = viewer ? undefined : progressView(role)
-  // The link is a step while signatures travel in it. Everywhere else it's a tool, in the same place for every method.
-  const linkTools = mode !== 'link' || progress?.shares || progress?.finished ? nothing : html`<div class="batch-tools">
-    ${room ? html`<span class="method small">${icon('cloud')}Room${info(about)}</span>` : nothing}
-    ${viewer ? html`<span class="small muted" role="status">Not an owner</span>` : nothing}${shareButton()}${shareStatus()}</div>`
-  const titleRow = html`<div class="title-row">
-      <h1 tabindex="-1"><button class="ghost review-jump" aria-controls="calls-heading"
-        aria-label=${`${title}. Review calls`} data-tip="Review calls" @click=${reviewCalls}>
-        <span>${title}</span>${icon('jump')}</button></h1>
-      ${S.privatePage ? html`<span class="muted" role="img" aria-label="Protected by an access code">${icon('lock')}</span>` : nothing}
-      ${url ? html`<div class="batch-tools">
-        <span class="method small">${how(mode)}${method.status ?? method.label}${info(about)}</span>
-        ${url.length > MAX_MESSAGE
-          ? html`<button class="ghost text-btn batch-copy" data-tip=${LONG_TIP} @click=${() => saveFile(url, S.id)}>${icon('download')}Save as file</button>`
-          : html`<button class="ghost text-btn batch-copy" aria-label="Copy link" @click=${() => copyAction('batch')}>${copyLabel('batch', 'Copy link')}</button>`}
-        <button class="ghost icon-btn" aria-label="Refresh" data-tip="Read every Safe again" @click=${refresh}
-          ?disabled=${S.signing || S.executing || S.waiting}>${icon('refresh')}</button>
-      </div>` : linkTools}
-      <button class="ghost verify-toggle" aria-label="Batch details" aria-expanded=${S.showFingerprint} aria-controls="batch-verification"
-        data-tip=${S.showFingerprint ? nothing : 'Batch details'} @click=${toggleDetails}>${icon('info')}</button>
-    </div>`
+  const progress = progressView(role)
+  // Every method has the same tools in the same place. The link moves into the steps while signatures travel in it.
+  const tools = html`<div class="batch-tools">
+    ${room ? term('Room', about) : url ? term(method.status ?? method.label, about) : nothing}
+    ${S.privatePage ? html`<span class="muted" role="img" aria-label="Protected by an access code" data-tip="Protected by an access code">${icon('lock')}</span>` : nothing}
+    ${!url ? progress.shares || progress.finished ? nothing : html`${shareButton()}${shareStatus()}`
+      : url.length > MAX_MESSAGE
+        ? html`<button class="ghost text-btn batch-copy" aria-label="Save as file" data-tip=${LONG_TIP} @click=${() => saveFile(url, S.id)}>${icon('download')}<span class="wide">Save as file</span></button>`
+        : html`<button class="ghost text-btn batch-copy" aria-label="Copy link" @click=${() => copyAction('batch')}>${copyLabel('batch', 'Copy link')}</button>`}
+    ${url ? html`<button class="ghost icon-btn" aria-label="Refresh" data-tip="Read every Safe again" @click=${refresh}
+      ?disabled=${S.signing || S.executing || S.waiting}>${icon('refresh')}</button>` : nothing}
+    <button class="ghost icon-btn verify-toggle" aria-label="Batch details" aria-expanded=${S.showFingerprint} aria-controls="batch-verification"
+      data-tip=${S.showFingerprint ? nothing : 'Batch details'} @click=${toggleDetails}>${icon('info')}</button>
+  </div>`
   return html`
-  <section class=${viewer ? 'card batch viewer' : 'card batch'} @keydown=${escapeDetails}>
-    ${titleRow}
+  <section class="card batch sticky" aria-label="Batch progress" @keydown=${escapeDetails}>
+    <h1 class="sr-only" tabindex="-1">${title}</h1>
+    <div class="batch-head">${progress.bar}${tools}</div>
     <div id="batch-verification" ?hidden=${!S.showFingerprint}>
-      ${mode === 'link' && !room ? html`<span class="method small">${how(mode, !!S.privatePage)}${method.label}</span>` : nothing}
+      <span class="method small">${room ? icon('cloud') : how(mode, !!S.privatePage)}${room ? 'Room' : method.label}</span>
+      <p class="small muted">${about}</p>
+      ${mode === 'link' && !room ? html`<p class="small muted">${S.urlReady && S.urlLength > MAX_MESSAGE ? LONG_TIP : SHARE_TIP}</p>` : nothing}
       <span class="small muted">Batch fingerprint</span>
       <button class="ghost fingerprint" aria-label=${`Copy full fingerprint for ${S.id}`} data-tip="Copy full fingerprint"
         @click=${copyClick(batchKey(b))}>${S.id}${icon('copy')}${icon('check')}</button>
       ${mode === 'link' && S.showFingerprint ? html`
-        ${room ? nothing : html`<p class="small muted">${about}</p>
-        <p class="small muted">${S.urlReady && S.urlLength > MAX_MESSAGE ? LONG_TIP : SHARE_TIP}</p>`}
         ${S.privatePage ? accessTools(S.privatePage.access) : signaturesOnly(heldSignatures())}${room ? backupButton(true) : nothing}
       ` : nothing}
     </div>
     ${manualLink('batch', url)}
     ${S.rejectedProofs ? html`<div class="errors" role="alert">Excluded signatures that don't match this transaction or its current owners.</div>` : nothing}
-    ${viewer ? progressNotes(mode) : nothing}
+    ${progress.below}
   </section>
-
-  ${viewer ? nothing : html`<section class="card sticky" aria-label="Batch progress">${progress!.view}</section>`}
 
   ${reviewView(b.txs, b.labels)}
 
   <section aria-label="Transactions" class=${compact ? 'card checklist single-link' : 'card checklist'}>
     ${compact ? records[0].row : html`
-      ${mode === 'link' ? signersHead(html`<h2>Transactions</h2>`) : html`<h2>${plural(S.rows.length, 'transaction')}</h2>`}
+      ${mode === 'link' ? signersHead(mode, html`<h2>Transactions</h2>`) : html`<h2>Transactions</h2>`}
       <div class="scroll"><table class=${`list transactions${shared ? ' shared-safe' : ''}`} aria-label="Transactions by Safe">
         ${columns(mode === 'onchain' ? 'Approvals' : 'Signatures', shared)}
         <tbody>${records.map(record => record.row)}</tbody>
@@ -4326,7 +4324,7 @@ function signingRecord(r: Row, b: Batch, own: boolean, compact: boolean, shared:
       <span>Nonce</span><span><span class="mono">${r.tx.nonce}</span>${conflict ? html` <span class="warn">Another transaction is queued at this nonce</span>` : nothing}
         ${st.kind === 'unknown' && r.chainNonce !== undefined && r.chainNonce > r.tx.nonce ? html` <span class="warn">${st.detail}</span>` : nothing}</span>
       <span>To</span>${copyable(r.tx.to, 'Copy address')}
-      ${compact ? nothing /* the card's head lists them */ : html`<span>${mode === 'onchain' ? 'Approved by' : 'Signed by'}</span><span class="signers">${!validSigs(r).length ? '—' : validSigs(r).map(x => html`<span class="signer">${tapAddr(x.owner, b.labels, 'signer')}${r.svc === 'ok' && !x.posted ? html` <span class="warn">not uploaded</span>` : nothing}</span>`)}</span>`}
+      ${compact && mode === 'link' ? nothing /* the card's head lists them */ : html`<span>${mode === 'onchain' ? 'Approved by' : 'Signed by'}</span><span class="signers">${!validSigs(r).length ? '—' : validSigs(r).map(x => html`<span class="signer">${tapAddr(x.owner, b.labels, 'signer')}${r.svc === 'ok' && !x.posted ? html` <span class="warn">not uploaded</span>` : nothing}</span>`)}</span>`}
       ${r.preview?.result ? html`<span>Simulation</span><span>${r.preview.result === 'queued' ? 'Pending earlier transactions' : r.preview.result.ok ? 'Passed' : r.preview.result.error}</span>` : nothing}
       <span>safeTxHash</span>${copyable(r.hash, 'Copy safeTxHash')}
       <span>Value</span><span class="mono">${r.tx.value} wei</span>
@@ -4346,17 +4344,12 @@ function signingRecord(r: Row, b: Batch, own: boolean, compact: boolean, shared:
     </div>
     ${evidence(r.tx, !multiple)}`
 
-  const footer = multiple ? undefined : html`<div class="transaction-details">
-    <div class="row">
-      <button class="ghost transaction-toggle" aria-expanded=${!!r.open} aria-controls="transaction-fields" @click=${toggle}>
-        Transaction details${icon('down')}
-      </button>
-      ${compact && r.open && !retry ? reread : nothing}
-    </div>
-    <div id="transaction-fields" ?hidden=${!r.open}>${details}</div>
+  const footer = multiple || !r.open ? undefined : html`<div id="transaction-fields" class="transaction-details">
+    ${details}${retry ? nothing : reread}
   </div>`
   const row = compact ? html`<div class="transactions">
-    ${signersHead(html`<div class="identity">${network}${safe}${nonce}</div>`, html`<div class="single-state">${state}</div>`)}
+    ${signersHead(mode, html`<div class="identity">${rowIcon(r, st, true)}${network}${safe}${nonce}</div>`, html`<div class="single-state">${state}</div>`,
+      disclose(!!r.open, 'Transaction details', toggle))}
   </div>` : html`<tr class=${`${multiple ? 'click' : ''} ${r === S.current ? 'active' : ''} ${st.kind === 'executed' ? 'done' : ''}`}
     @click=${multiple ? toggle : nothing}>
     <td class="ico-cell">${rowIcon(r, st)}</td>
