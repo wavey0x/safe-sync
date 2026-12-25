@@ -167,22 +167,11 @@ button.verified {
 }
 button.verified .icon { width: 12px; height: 12px; color: var(--muted); }
 button.verified:hover:enabled, button.verified[aria-expanded=true] { color: var(--accent); background: var(--active); }
-.call-verification { display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; margin: 5px 0; padding: 7px 10px; background: var(--card); border-left: 2px solid var(--selected); }
-.call-encoding, .origin-line, .abi-origin { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 12px; }
+.call-verification { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; margin: 3px 0 5px; padding-left: 10px; border-left: 1px solid var(--edge); }
+.call-encoding, .origin > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 12px; }
 .abi-signature { color: var(--fg); }
-.origin { container-type: inline-size; color: var(--muted); font-family: var(--sans); letter-spacing: 0; }
+.origin { color: var(--muted); font-family: var(--sans); letter-spacing: 0; }
 .origin .contract-ref { min-height: 24px; max-width: 100%; font-size: 12px; font-weight: 560; color: var(--fg); overflow-wrap: anywhere; text-align: left; }
-.origin .source-toggle { gap: 3px; margin-inline: -7px; }
-.source-toggle .icon { width: 13px; height: 13px; }
-@container (min-width: 560px) {
-  .proxy-route { display: grid; grid-template-columns: max-content minmax(0, max-content) max-content max-content; place-items: baseline start; column-gap: 12px; }
-  .proxy-route > div { display: contents; }
-}
-@container (max-width: 370px) {
-  .origin-line > .abi-origin .origin-match { order: 1; flex-basis: 100%; }
-}
-.source .grow { flex: 1 0 auto; white-space: nowrap; }
-.call-verification .source pre { background: var(--soft); }
 .inner-calls { margin: 6px 0 2px 7px; padding-left: 10px; border-left: 1px solid var(--edge); }
 .inner-calls .n { border-color: transparent; }
 .fold { max-width: 100%; min-height: 0; padding: 0; gap: 4px; align-items: baseline; border: 0; box-shadow: none; background: transparent; font: inherit; letter-spacing: inherit; color: var(--muted); }
@@ -255,13 +244,10 @@ button.verified:hover:enabled, button.verified[aria-expanded=true] { color: var(
   /* Use normal flow for the stacked labels. WebKit can overlap baseline-aligned grid
      rows when a value contains a multi-line button. */
   .args { display: block; padding-left: 8px; }
+  .call-verification { padding-left: 8px; }
   .args dd + dt { margin-top: 4px; }
   .args dt, .review-calls .args .tap, .delegate { font-size: 12px; }
-  .origin .source select { max-width: 100%; width: 100%; }
 }
-.source { display: grid; gap: 10px; margin: 10px 0; grid-template-columns: minmax(0, 1fr); }
-.source select { max-width: 60%; font-size: 12px; padding: 6px; }
-.source pre { max-height: 420px; overflow: auto; padding: 14px; background: var(--card); border: 1px solid var(--line); border-radius: var(--control); white-space: pre; font-size: 12px; }
 .kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: baseline; gap: 7px 22px; font-size: 13px; }
 .kv > span:nth-child(odd) { color: var(--muted); font-size: 12.5px; font-weight: 510; }
 .actions-detail + .kv { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 12px; }
@@ -411,7 +397,7 @@ a.count:hover { color: var(--accent); background: var(--active); }
 .signed-head .tool { font-weight: 470; }
 .signer-toggle { color: var(--fg); }
 .signer-toggle .icon { color: var(--muted); }
-:is(.signer-toggle, .transaction-toggle, .source-toggle, button.verified)[aria-expanded=true] .icon { transform: rotate(180deg); }
+:is(.signer-toggle, .transaction-toggle, button.verified)[aria-expanded=true] .icon { transform: rotate(180deg); }
 .checklist.single-link { padding-block: 9px; }
 .identity { gap: 0 10px; }
 .identity .chain-name abbr { display: none; }

@@ -1,7 +1,7 @@
 // Verified ABIs from Sourcify, against a fake Sourcify: what is asked (and what never is), what an answer must be to be
 // used, how a call is decoded from it, proxies, caching, rate limits, failures and source on request. No network.
 import { afterEach, beforeEach, expect, test } from 'bun:test'
-import { encodeFunctionData, getAddress, parseAbi, toFunctionSelector, type Address, type Hex } from 'viem'
+import { encodeFunctionData, getAddress, parseAbi, type Address, type Hex } from 'viem'
 import * as verified from '../src/verified'
 
 const CHAIN = 10
@@ -465,32 +465,18 @@ test('no answer in time, an answer too large, and many contracts at once stay wi
   expect(many.every(a => 'fn' in verified.explain(CHAIN, a, data))).toBe(true)
 })
 
-test('a multi-byte source character can straddle response chunks', async () => {
-  const content = '/* λ 🌊 */', bytes = new TextEncoder().encode(JSON.stringify(record(VAULT, { sources: { 'A.sol': { content } } })))
+test('an answer split into single bytes is read whole', async () => {
+  const bytes = new TextEncoder().encode(JSON.stringify(record(VAULT, { abi: ABI, compilation: { name: 'ReserveVault' } })))
   verified.net.fetch = async () => new Response(new ReadableStream({
     start(controller) {
       for (const b of bytes) controller.enqueue(Uint8Array.of(b))
       controller.close()
     },
   }))
-  expect((await verified.source(CHAIN, VAULT)).files).toEqual([{ name: 'A.sol', content }])
+  await verified.lookup(CHAIN, VAULT, configure(1n), true)
+  expect('fn' in verified.explain(CHAIN, VAULT, configure(1n))).toBe(true)
 })
 
-test('source code: fetched once per contract when asked, every file kept apart, and tried again after a failure', async () => {
-  let fail = true
-  answer = url => {
-    if (url.searchParams.get('fields') !== 'sources') return { status: 404 }
-    if (fail) return { status: 502 }
-    return { body: record(VAULT, { sources: { 'src/ReserveVault.sol': { content: 'contract ReserveVault { /* <b>not markup</b> */ }' }, 'lib/Math.sol': { content: 'library Math {}' }, 'bad.sol': { nope: 1 } } }) }
-  }
-  await expect(verified.source(CHAIN, VAULT)).rejects.toThrow('It answered 502')
-  fail = false
-  const [a, b] = await Promise.all([verified.source(CHAIN, VAULT), verified.source(CHAIN, VAULT)])
-  expect(a).toBe(b)
-  expect(a.files.map(f => f.name)).toEqual(['src/ReserveVault.sol', 'lib/Math.sol'])
-  expect(a.files[0].content).toContain('<b>not markup</b>')
-  await verified.source(CHAIN, VAULT)
-  expect(fields()).toEqual([`${VAULT.slice(0, 6)} sources`, `${VAULT.slice(0, 6)} sources`])
+test("a contract's source is linked at its checksummed address", () => {
   expect(verified.repoLink(CHAIN, VAULT.toLowerCase())).toBe(`https://repo.sourcify.dev/10/${VAULT}`)
-  expect(toFunctionSelector(ABI[0] as any)).toBe(configure(0n).slice(0, 10) as Hex)
 })

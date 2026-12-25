@@ -172,10 +172,7 @@ const S = {
   pSafes: [] as Found[], pErrors: [] as string[], proposers: {} as Record<string, ProposerRead>,
   // The changes made on it, kept in its link until they're done; the proposer being typed; the run that makes them.
   pChanges: { add: [], remove: [] } as ProposerChanges, newProposer: { address: '', label: '' }, proposerRun: '', proposersDone: '',
-  viewing: null as Viewing | null, // the verified source shown under one call
 }
-/** A verified contract's source, shown under the call `where` it was asked for from; its request is made once. */
-type Viewing = { where: string; chainId: number; address: Address; name: string; pick?: number; state: 'loading' | 'ok' | 'error'; src?: verified.Source; error?: string }
 
 function applyAppearance() {
   if (!['system', 'light', 'dark'].includes(S.appearance)) S.appearance = 'system'
@@ -381,7 +378,7 @@ let run = 0
 function edited() {
   run++
   if (S.consent?.action === 'review') S.consent = null
-  S.prepared = []; clearLink(); S.preparing = false; S.viewing = null; S.toggledCalls.clear()
+  S.prepared = []; clearLink(); S.preparing = false; S.toggledCalls.clear()
   S.allowLookup = false
   saveDraft(); update()
 }
@@ -1256,7 +1253,7 @@ async function openBatch(fragment: string, from: 'link' | 'file' = 'link', crede
   if (previous) previous.value = ''
   S.mode = 'batch'; S.batch = null; S.rows = []; S.pending = null; S.privatePage = undefined; S.rejectedProofs = false
   S.errors = []; S.loadError = ''; S.encoded = ''; S.alternates = []; S.id = ''; S.current = null; S.urlReady = false
-  S.viewing = null; S.pasted = ''; S.manualCopy = ''; S.allowLookup = S.showCode = false
+  S.pasted = ''; S.manualCopy = ''; S.allowLookup = S.showCode = false
   S.showFingerprint = S.showSigners = false; S.menu = false
   const own = from === 'link' && S.link === `${base()}#${fragment}`
   const encrypted = fragment.startsWith(PRIVATE)
@@ -1286,7 +1283,7 @@ async function openBatch(fragment: string, from: 'link' | 'file' = 'link', crede
     if (access) S.privatePage = { access, fragment, sigs: signed, revision: 0 }
     activeFile = from !== 'file' && !location.hash && typeof history.state?.file === 'string' ? history.state.file : undefined
     S.batch = batch; S.encoded = encoded; S.alternates = alternates; S.id = batchId(batch); S.mode = 'batch'; S.loadError = ''; S.notice = ''
-    S.bar = 'ok'; S.urlReady = false; S.mergeNote = ''; S.mergeError = false; S.mergeAdded = 0; S.pasted = ''; S.adding = false; S.toSend = !room && store.get(unsentKey(), false); S.manualCopy = S.copied = ''; S.viewing = null; S.toggledCalls.clear(); shown = my; lastRead = Date.now()
+    S.bar = 'ok'; S.urlReady = false; S.mergeNote = ''; S.mergeError = false; S.mergeAdded = 0; S.pasted = ''; S.adding = false; S.toSend = !room && store.get(unsentKey(), false); S.manualCopy = S.copied = ''; S.toggledCalls.clear(); shown = my; lastRead = Date.now()
     verified.beginReview()
     S.rows = batch.txs.map((tx, index) => {
       const hash = safeTxHash(tx), r: Row = { tx, hash, mode, sigs: {}, svc: 'loading', proposed: false, readAt: 0, others: [] }
@@ -2479,32 +2476,6 @@ const retryLookup = (s: Step, tx: Tx) => verified.lookup(tx.chainId, s.target, s
 const lookupChoice = () => html`<button class="ghost" aria-label="Decode with Sourcify" data-tip="Sourcify receives only chain IDs and contract addresses. For a missing Safe proxy, your RPC may be asked for code and storage."
   @click=${() => { S.allowLookup = true; verified.beginReview(); update() }}>Decode</button>`
 const decoding = (s: Step) => s.look?.state === 'idle' || s.look?.state === 'loading'
-const MAX_SHOWN = 300_000
-/** Load source only on request. Each call can show its own contract or proxy implementation. */
-function viewSource(c: verified.Contract | Viewing, where: string) {
-  const v: Viewing = (S.viewing = { where, chainId: c.chainId, address: c.address, name: c.name, state: 'loading' })
-  update()
-  verified.source(c.chainId, c.address).then(src => {
-    v.state = 'ok'; v.src = src
-    // The file that defines the contract, when its name says so.
-    const main = src.files.findIndex(f => f.name.split('/').pop() === `${c.name}.sol`)
-    v.pick = main < 0 ? 0 : main
-  }, e => { v.state = 'error'; v.error = msg(e) }).finally(update)
-}
-function sourceView(v: Viewing) {
-  const repo = html`<a href=${verified.repoLink(v.chainId, v.address)} target="_blank" rel="noopener noreferrer">Sourcify ↗</a>`
-  if (v.state === 'loading') return busyLine('Loading source…')
-  if (v.state === 'error') return html`<div class="small"><span class="warn">The source didn't load: ${v.error}.</span>
-    <button class="ghost" @click=${() => viewSource(v, v.where)}>Try again</button> or read it on ${repo}</div>`
-  const files = v.src!.files, f = files[v.pick ?? 0] ?? files[0], cut = f.content.length > MAX_SHOWN
-  return html`<div class="source">
-    <div class="row small">${files.length > 1 ? html`<select aria-label="Source file" @change=${(e: any) => { v.pick = Number(e.target.value); update() }}>
-      ${files.map((x, i) => html`<option value=${i} .selected=${i === v.pick}>${x.name}</option>`)}</select>` : html`<span class="mono">${f.name}</span>`}
-      <span class="grow muted">${plural(files.length, 'file')}</span>${repo}</div>
-    <pre class="mono" tabindex="0" role="group" aria-label="Contract source code">${cut ? f.content.slice(0, MAX_SHOWN) : f.content}</pre>
-    ${cut ? html`<div class="small muted">The first ${MAX_SHOWN.toLocaleString('en-US')} characters: the whole file is on ${repo}.</div>` : nothing}
-  </div>`
-}
 /** "exact match": Sourcify matched the deployed code including its metadata; "match": all but the metadata. */
 const matchText = (m: verified.Match) => m === 'exact_match' ? 'Exact match' : 'Match (metadata differs)'
 // The target is already shown with the call. When a proxy adds a second address, show both side by side with their names.
@@ -2514,32 +2485,17 @@ function contractRef(c: verified.Origin['called'], proxy: boolean) {
     data-tip=${c.address} @click=${copyClick(c.address)}>${label}</button>`
 }
 const clock = (t: number) => `${new Date(t).toISOString().slice(11, 16)} UTC`
-/** Where a decoded call's ABI came from, and its source on request. */
-function originView(o: verified.Origin, where: string) {
+/** Sourcify's page has the source. How closely it matched the deployed code is a detail of that link. */
+const sourceLink = (c: verified.Contract) => html`<a href=${verified.repoLink(c.chainId, c.address)} target="_blank" rel="noopener noreferrer"
+  aria-label=${`${c.name || short(c.address)} on Sourcify`} data-tip=${`Verified source · ${matchText(c.match)}`}>Sourcify ↗</a>`
+/** Whose verified ABI decoded a call. */
+function originView(o: verified.Origin) {
   const used = o.onchain ? o.impl : o.impl ?? o.called
-  const open = S.viewing?.where === where && S.viewing.chainId === used.chainId && eq(S.viewing.address, used.address)
-  const toggle = (e: Event) => {
-    e.stopPropagation()
-    showTip(null)
-    if (!open) return viewSource(used, where)
-    S.viewing = null
-    update()
-  }
   return html`<div class="small origin">
-    <div class=${o.impl ? 'proxy-route' : 'origin-line'}>
-      ${o.impl ? html`<div class="origin-line">
-        <span>Proxy</span> ${contractRef(o.called, true)}
-        ${o.onchain ? html`<span data-tip=${`Runtime hash ${o.onchain.runtimeHash} · Implementation in slot 0`}>Resolved on-chain at block ${o.onchain.blockNumber.toString()}</span>`
-          : html`<span>${matchText(o.called.match)}</span><span>Resolved ${clock(o.impl.asOf)}</span>`}
-      </div>` : nothing}
-      <div class="abi-origin">
-        ${o.impl ? html`<span>Implementation</span>` : nothing} ${contractRef(used, !!o.impl)}
-        <span class="origin-match">Sourcify · ${matchText(used.match)}</span>
-        <button class="ghost source-toggle" aria-expanded=${open} aria-label=${`Source for ${used.name || short(used.address)}`}
-          data-tip=${open ? nothing : 'Verified source from Sourcify'} @click=${toggle}>Source${icon('down')}</button>
-      </div>
-    </div>
-    ${open ? sourceView(S.viewing!) : nothing}
+    ${o.impl ? html`<div><span>Proxy</span>${contractRef(o.called, true)}
+      ${o.onchain ? html`<span data-tip=${`Runtime hash ${o.onchain.runtimeHash} · Implementation in slot 0`}>Resolved on-chain at block ${o.onchain.blockNumber.toString()}</span>`
+        : html`<span data-tip=${`Sourcify · ${matchText(o.called.match)}`}>Resolved ${clock(o.impl.asOf)}</span>`}</div>` : nothing}
+    <div>${o.impl ? html`<span>Implementation</span>` : nothing}${contractRef(used, !!o.impl)}${sourceLink(used)}</div>
   </div>`
 }
 // The full row already lists every input type. Inline details use the ABI signature, including tuple components.
@@ -2563,11 +2519,15 @@ function differenceValues(d: DifferenceView, labels: Record<string, string>) {
   })}</span>`
 }
 
-/** Show each differing encoding with its own values. Keep verification evidence on the transaction. */
-function verification(s: Step, path: string, txs: Tx[], labels: Record<string, string>, d?: DifferenceView) {
+/** An owner change leaves out the previous owner when every transaction has the same one. */
+const omitsPrevious = (s: Step, safe: string | undefined, showPrevious: boolean, d?: DifferenceView) =>
+  !showPrevious && ['swapOwner', 'removeOwner'].includes(ownerChange(s, safe) ?? '') && (!d || s.args[d.arg].name === '_threshold')
+
+/** Only what the call's own line leaves out: its exact encoding and whose ABI decoded it. Several transactions each keep their own evidence. */
+function verification(s: Step, path: string, txs: Tx[], labels: Record<string, string>, showPrevious: boolean, d?: DifferenceView) {
   const o = s.from
   if (!o) return {}
-  const tx = txs[0], count = txs.length, single = S.mode === 'batch' && S.rows.length === 1
+  const tx = txs[0], safe = path.includes('.') ? undefined : tx.safe, count = txs.length, single = S.mode === 'batch' && S.rows.length === 1
   const used = o.impl ?? o.called
   const tip = d ? `Same verified function for all ${count} transactions. Argument values differ.`
     : count > 1 ? `Verified ABI · Function verified for all ${count} transactions. See each transaction for its source.`
@@ -2576,7 +2536,6 @@ function verification(s: Step, path: string, txs: Tx[], labels: Record<string, s
   const toggle = () => {
     if (open) inspectedCalls.delete(tx)
     else inspectedCalls.set(tx, path)
-    S.viewing = null
     showTip(null)
     update()
   }
@@ -2584,13 +2543,13 @@ function verification(s: Step, path: string, txs: Tx[], labels: Record<string, s
     mark: html`<button class="verified" aria-label=${`Verified ABI for ${s.fn}, call ${path}`} aria-expanded=${open}
       data-tip=${open ? nothing : tip} @click=${toggle}>✓${icon('down')}</button>`,
     details: open ? html`<div class="call-verification">
-      <div class="small">${s.op ? 'DELEGATECALL' : 'CALL'} · ${s.value.toString()} wei · ${s.mutability} · ${tapAddr(s.target, labels)}</div>
       ${(d?.variants ?? [{ txs, step: s }]).map(({ txs, step }) => html`
         ${d ? html`<b class="small variant-label">${variantScope(txs, d)}</b>` : nothing}
         ${selectorView(step, true)}
-        ${step.args.length ? argumentsView(step, { safe: path.includes('.') ? undefined : txs[0].safe, labels, full: true }) : nothing}
       `)}
-      ${single ? originView(o, path) : nothing}
+      ${omitsPrevious(s, safe, showPrevious, d) ? html`<div class="previous-owner"><span class="muted">${s.args[0].name}</span> ${tapAddr(String(s.args[0].value), labels)}${
+        startsOwnerList(s, safe) ? html` <span class="small muted owner-start">Start of owner list</span>` : nothing}</div>` : nothing}
+      ${single ? originView(o) : nothing}
     </div>` : nothing,
   }
 }
@@ -2650,7 +2609,7 @@ function steps(tx: Tx, labels: Record<string, string>, retryInDetails = false, l
     ${s.value ? html` <span class="muted">with</span> ${s.value.toString()} wei` : nothing}
     ${failurePolicy(s)}
     ${s.args.length ? argumentsView(s, c) : nothing}
-    ${s.from ? html`${selectorView(s)}${originView(s.from, `${tx.chainId}:${tx.safe}:${tx.nonce}:${path}${n}`)}` : nothing}
+    ${s.from ? html`${selectorView(s)}${originView(s.from)}` : nothing}
     ${s.raw ? html`<div class="small">${s.look && !decoding(s) ? html`<div class=${s.look.state === 'error' ? 'warn' : 'muted'}>${s.look.why}
         ${retryInDetails && s.look.state === 'error' ? html`<button class="ghost" @click=${() => retryLookup(s, tx)}>Retry lookup</button>` : nothing}</div>` : nothing}<span class="muted">${(s.raw.length - 2) / 2} bytes</span>${copyButton(s.raw, 'Copy bytes')}<div class="mono wrap">${s.raw}</div></div>`
       : nothing}
@@ -2721,7 +2680,7 @@ function evidence(tx: Tx, single = false) {
     </div>
     ${[...records.values()].map(({ s, paths }) => html`<div class="proof">
       <span class="small muted">${paths.length === 1 ? 'Call' : 'Calls'} ${paths.join(', ')}</span>
-      ${s.from ? originView(s.from, `tx-${reviewId(tx)}-${paths[0]}`) : html`<span class="small wrap">${s.look?.why ?? SELECTOR_TIP}
+      ${s.from ? originView(s.from) : html`<span class="small wrap">${s.look?.why ?? SELECTOR_TIP}
         ${s.look?.state === 'error' ? html`<button class="ghost text-btn" @click=${() => retryLookup(s, tx)}>Retry lookup</button>` : nothing}</span>`}
     </div>`)}
   </div>`
@@ -2785,7 +2744,7 @@ function callList(list: Step[], txs: Tx[], labels: Record<string, string>, share
   return html`<ol class=${parent ? 'inner-calls' : numbered ? 'calls' : 'calls single'}>${list.map((s, i) => {
     const path = parent + (i + 1)
     const d = difference?.index === i ? difference : undefined
-    const { mark, details } = verification(s, path, txs, labels, d)
+    const { mark, details } = verification(s, path, txs, labels, showPrevious, d)
     return html`<li class=${d ? 'difference' : nothing} tabindex=${d ? '-1' : nothing}>
       ${numbered ? html`<span class="n" aria-hidden="true">${i + 1}</span>` : nothing}
       <div class="call">
@@ -2899,9 +2858,8 @@ function reviewView(txs: Tx[], labels: Record<string, string>) {
   // Both the composer and the signing page check the deployed MultiSendCallOnly code.
   const checked = S.mode === 'batch' ? S.rows.filter(r => r.tx.operation === 1 && r.owners).map(r => r.tx) : txs.filter(tx => tx.operation === 1)
   const inspected = txs.map(tx => inspectedCalls.get(tx))
-  const source = inspected[0] ? S.viewing : null
   const partial = S.mode === 'compose' && txs.length < S.prepared.length
-  const calls = guard([labelSource, S.mode, S.raw, partial, narrow.matches, ...inspected, source, source?.state, source?.pick, ...S.toggledCalls, ...reviewed, ...checked],
+  const calls = guard([labelSource, S.mode, S.raw, partial, narrow.matches, ...inspected, ...S.toggledCalls, ...reviewed, ...checked],
     () => reviewContent(txs, labels, reviewed, new Set(checked), partial))
   const view = (raw: boolean, label: string) => html`<button class=${S.raw === raw ? 'seg on' : 'seg'} aria-pressed=${S.raw === raw} @click=${() => { S.raw = raw; update() }}>${label}</button>`
   return html`<section class=${S.mode === 'batch' ? 'card review-calls' : 'review-calls'} aria-labelledby="calls-heading">

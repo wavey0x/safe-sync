@@ -14,7 +14,7 @@ export const net = { readSafeProxy, fetch: (url: string, init: RequestInit): Pro
 /** The page redraws when an answer arrives and can withdraw consent while a lookup is queued. */
 export const events = { changed: () => {}, active: () => true }
 
-const MAX_ABI_BYTES = 4 << 20, MAX_SOURCE_BYTES = 16 << 20, MAX_ITEMS = 5000, PARALLEL = 4
+const MAX_ABI_BYTES = 4 << 20, MAX_ITEMS = 5000, PARALLEL = 4
 const OK_TTL = 7 * 86_400_000, MISSING_TTL = 10 * 60_000, ROUTE_TTL = 10 * 60_000, MAX_RETRY_WAIT = 60_000, BUSY_RETRIES = 2
 
 /** How Sourcify matched a contract's deployed code to its source: 'exact_match' includes the metadata hash, 'match' doesn't. */
@@ -49,7 +49,7 @@ const safeKey = (k: string) => `safe ${k}`
 /** A row refresh invalidates the Safe's storage snapshot, including one still being read. */
 export function refreshSafe(chainId: number, safe: Address) { routes.delete(safeKey(keyOf(chainId, safe))) }
 /** Forgets everything looked up (tests). */
-export function reset() { abis.clear(); routes.clear(); checked.clear(); sources.clear(); flights.clear(); busyUntil = 0 }
+export function reset() { abis.clear(); routes.clear(); checked.clear(); flights.clear(); busyUntil = 0 }
 
 // ---- requests
 
@@ -101,8 +101,8 @@ async function absentRecord(res: Response, chainId: number, address: Address) {
  */
 async function get(chainId: number, address: Address, fields: string, max: number, fresh = false): Promise<any | undefined> {
   const url = `${SOURCIFY}/v2/contract/${chainId}/${address}?fields=${fields}`
-  const generation = review, lookup = fields !== 'sources'
-  const check = () => { if (lookup && (generation !== review || !events.active())) throw superseded }
+  const generation = review
+  const check = () => { if (generation !== review || !events.active()) throw superseded }
   let retried = false, busyRetries = 0
   for (;;) {
     try {
@@ -141,7 +141,7 @@ async function get(chainId: number, address: Address, fields: string, max: numbe
       if (!(e instanceof Failed)) throw e
       let delay = e.retryAfter
       if (e instanceof Temporary) {
-        if (!lookup || retried) throw e
+        if (retried) throw e
         retried = true
         delay ??= 350
       } else if (++busyRetries > BUSY_RETRIES) throw e
@@ -472,27 +472,4 @@ export function explain(chainId: number, to: Address, data: Hex, seen?: Dependen
   const implementation = { ...contract(impl), asOf: at }
   if (proof) return { ...d, from: { called: { chainId, address: getAddress(to), name: 'SafeProxy' }, impl: implementation, onchain: proof } }
   return { ...d, from: { called: contract(called!), impl: implementation } }
-}
-
-// ---- source code, only when asked
-
-export type Source = { files: { name: string; content: string }[]; match: Match }
-const sources = new Map<string, Promise<Source>>()
-/** A verified contract's source files: one request per contract, made when someone asks to see it; never stored. */
-export function source(chainId: number, address: Address): Promise<Source> {
-  const k = keyOf(chainId, address)
-  let p = sources.get(k)
-  if (!p) {
-    sources.set(k, (p = (async () => {
-      const j = await get(chainId, getAddress(address), 'sources', MAX_SOURCE_BYTES)
-      if (j === undefined) throw new Error('Not verified on Sourcify for this chain')
-      const match = checkRecord(j, chainId, address)
-      const files = Object.entries(j.sources && typeof j.sources === 'object' ? j.sources : {}).slice(0, 1000)
-        .filter(([name, f]: [string, any]) => name.length <= 500 && typeof f?.content === 'string').map(([name, f]: [string, any]) => ({ name, content: f.content as string }))
-      if (!files.length) throw new Error('Sourcify sent no source files')
-      return { files, match }
-    })()))
-    p.catch(() => sources.delete(k)) // a failure can be tried again
-  }
-  return p
 }
