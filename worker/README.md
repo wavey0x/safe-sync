@@ -29,8 +29,8 @@ wrangler deploy --dry-run
 ## Deployment
 
 Before enabling the public app, deploy the Worker with `wrangler deploy` in the intended
-Cloudflare account and connect its custom domain `safe-sync-rooms.wavey.info`. Review
-the account's rate limit namespace IDs and quotas first. Keep the Durable Object namespace
+Cloudflare account. `wrangler.jsonc` connects the custom domain `safe-sync-rooms.wavey.info`.
+Review the account's rate limit namespace IDs and quotas first. Keep the Durable Object namespace
 stable for the lifetime of outstanding rooms. Vercel continues to serve the committed app.
 
 ## Protocol

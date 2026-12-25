@@ -2,6 +2,7 @@
   "name": "safe-sync-rooms",
   "main": "worker/index.js",
   "compatibility_date": "2026-06-01",
+  "routes": [{ "pattern": "safe-sync-rooms.wavey.info", "custom_domain": true }],
   "durable_objects": { "bindings": [{ "name": "ROOMS", "class_name": "Room" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }],
   "ratelimits": [
