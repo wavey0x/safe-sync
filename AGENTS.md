@@ -15,5 +15,6 @@ Don’t narrate the screen. Put the action where it applies. Use familiar icons 
 - Put each action beneath its step. Only the next action stands out.
 - Use one line where it fits. Don’t box a single item.
 - Line up edges and icons across cards.
+- Give an icon one meaning. The cloud is always the Safe API.
 - Keep one layout for every signing mode, on desktop and phone.
 - `test/ui.test.ts` checks alignment and overflow. Extend it when a layout changes.

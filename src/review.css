@@ -78,7 +78,9 @@
   padding: 9px 11px; background: var(--soft); border: 1px solid var(--line); border-radius: var(--control);
 }
 #batch-verification p, #batch-verification .method { flex-basis: 100%; }
-#batch-verification > button:last-child { padding-inline: 5px; margin-left: -6px; }
+.batch-actions { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 0 14px; }
+.batch-actions:not(:has(*)) { display: none; }
+.batch-actions > button { padding-inline: 6px; margin-left: -6px; }
 .fingerprint { font-size: 12.5px; min-height: 28px; padding: 3px 6px; max-width: 100%; color: var(--fg); margin-left: -6px; text-align: left; overflow-wrap: anywhere; text-wrap: balance; }
 .fingerprint .icon { color: var(--muted); }
 #batch-verification .ok { color: var(--good); background: var(--active); }

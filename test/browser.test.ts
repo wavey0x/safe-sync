@@ -13,6 +13,7 @@ import { approveData, encodeSigs, fileText, MAX_MESSAGE, readFile, signaturesFor
 import { repoLink } from '../src/verified'
 import { startChrome, type Page } from './chrome'
 import { ACCOUNTS, SIMPLE_CHAIN_IDS, startSandbox, type Sandbox } from './sandbox'
+import { createRoom } from '../src/rooms'
 
 type Account = (typeof ACCOUNTS)[number]
 const [A0, A1, , , A4, , EXECUTOR] = ACCOUNTS
@@ -2245,7 +2246,7 @@ test.skipIf(!enabled)('paste waits for owner reads without blocking a peer link 
     expect(await p.js(`return [[...document.querySelectorAll('.card.sticky .step-label')].map(e => e.textContent), document.querySelectorAll('.checklist button.exec').length]`)).toEqual([['Connect', 'Execute'], 0])
     expect(await p.js(`return [...document.querySelectorAll('.signed-head button')].map(b => b.innerText || b.ariaLabel)`)).toEqual(['2 of 2 signed', 'Add signatures', 'Transaction details'])
     await p.click('Batch details')
-    expect(await p.js("return document.querySelector('#batch-verification button:last-child').innerText")).toBe('Copy signatures only')
+    expect(await p.js("return [...document.querySelectorAll('#batch-verification button:not(.fingerprint)')].map(b => b.innerText)")).toEqual(['Copy signatures only', 'Publish to Safe API'])
     await p.click('Batch details')
     expect(await p.text()).not.toContain('Copy signatures only')
     // Both signers head the Safes, with no wallet connected to mark either as the reader's own.
@@ -3411,3 +3412,99 @@ test.skipIf(!enabled)('proposer links show exact addresses, reject conflicting c
   expect(requests.filter(r => r.method === 'eth_signTypedData_v4')).toHaveLength(2)
   await leave(p)
 }, 45_000)
+
+/** Opens the publish dialog from the batch's details, where it takes a deliberate second click. */
+async function openPublish(p: Page, details: string) {
+  if (await p.js("return document.querySelector('#batch-verification').hidden")) await p.click(details)
+  await p.click('Publish to Safe API')
+  await p.until("document.querySelector('dialog.rpc-consent[open]')", 'the publish confirmation')
+}
+const listed = (tx: Tx) => sb.service.txs.get(safeTxHash(tx))?.confirmations.map(c => c.owner).sort()
+
+test.skipIf(!enabled)('a private batch goes to the Safe API only once confirmed, with every signature it holds', async () => {
+  const txs = await build3([TWO, THREE], `${sb.team} getOwners()`)
+  const batch: Batch = { title: '', created: Date.now(), txs, labels: {}, src: null, signing: 'link' }
+  const held = encodeSigs(batch, [{ i: 0, owner: A1.address, sig: normalizeSig(await A1.sign({ hash: safeTxHash(txs[0]) })) }])
+  const p = await chrome.page()
+  sb.service.requests.length = 0
+  await p.go(`${app}#${await encodeBatch(batch)}.${held}`)
+  await counts(p, ['1/2', '0/3'])
+  // One of the two has no owner's signature yet, which is all the Safe API needs to list it.
+  await p.click('Batch details')
+  const button = `[...document.querySelectorAll('#batch-verification button')].find(b => b.textContent.trim() === 'Publish to Safe API')`
+  expect(await p.js(`const b = ${button}; return [b.disabled, b.dataset.tip]`)).toEqual([true, "Each transaction needs an owner's signature first"])
+  await connect(p, A0)
+  await p.click('Sign 2')
+  await p.confirmRpc('Sign')
+  await counts(p, ['2/2', '1/3'])
+  const link = await here(p)
+
+  // Cancel has the focus, so neither Enter nor Escape publishes. Nothing has been sent by then.
+  await openPublish(p, 'Batch details')
+  // The panel's actions start at one edge, together on a line where they fit.
+  const lefts = `[...document.querySelectorAll('.batch-actions .icon')].map(e => Math.round(e.getBoundingClientRect().left))`
+  for (const [width, lines] of [[1260, 1], [340, 2]] as const) {
+    await p.cdp('Emulation.setDeviceMetricsOverride', { width, height: 780, deviceScaleFactor: 1, mobile: false })
+    expect(await p.js(`const edge = Math.round(document.querySelector('#batch-verification p').getBoundingClientRect().left), left = ${lefts}
+      return [new Set([...document.querySelectorAll('.batch-actions button')].map(b => b.getBoundingClientRect().top)).size, left.filter(x => Math.abs(x - edge) <= 1).length]`)).toEqual([lines, lines])
+  }
+  expect(await p.js(`const d = document.querySelector('dialog.rpc-consent'); return [d.querySelector('h2').innerText, document.activeElement.innerText, d.querySelector('p').innerText.includes("can't be undone")]`))
+    .toEqual(['Publish 2 transactions to Safe API?', 'Cancel', true])
+  await checkNoOverflow(p)
+  await p.click('Cancel')
+  await p.until("!document.querySelector('dialog.rpc-consent')", 'the dialog closed')
+  expect(await here(p)).toBe(link)
+  expect(sb.service.requests).toEqual([])
+  expect(txs.map(listed)).toEqual([undefined, undefined])
+
+  await openPublish(p, 'Batch details')
+  await p.click('Publish')
+  await p.until("document.querySelector('.verify-toggle')?.innerText === 'Safe API'", 'the same batch on the Safe API')
+  await p.until("!document.querySelector('.phase, .spin') && !/Retry upload/.test(document.body.innerText)", 'the uploads done')
+  for (let i = 0; txs.some((tx, n) => listed(tx)?.length !== 2 - n); i++) { if (i > 100) throw new Error(`Listed ${JSON.stringify(txs.map(listed))}`); await Bun.sleep(100) }
+  expect(txs.map(listed)).toEqual([[A0.address, A1.address].sort(), [A0.address]])
+  await counts(p, ['2/2', '1/3'])
+  const shared = await here(p), opened = await decodeBatch(shared.split('#')[1])
+  expect([opened.signing, opened.txs]).toEqual([undefined, txs])
+
+  // The Safe API's link needs nothing else, and Back still has the private batch.
+  const other = await chrome.page()
+  await other.go(shared)
+  await counts(other, ['2/2', '1/3'])
+  await p.js('history.back()')
+  await p.until("document.querySelector('.verify-toggle')?.ariaLabel === 'Batch details'", 'the private batch again')
+  await counts(p, ['2/2', '1/3'])
+  expect(await here(p)).toBe(link)
+  await Promise.all([p, other].map(leave))
+  for (const tx of txs) sb.service.txs.delete(safeTxHash(tx))
+}, 60_000)
+
+test.skipIf(!enabled || !process.env.ROOMS_PORT)('a room is published with the signatures it collected, and stops being read', async () => {
+  const [tx] = await build3([THREE], `${sb.team} getThreshold()`), host = 'https://safe-sync-rooms.wavey.info', relay = `http://127.0.0.1:${process.env.ROOMS_PORT}`
+  const real = globalThis.fetch
+  globalThis.fetch = ((url: any, init: any) => real(String(url).replace(host, relay), init)) as typeof fetch
+  let secret: string
+  try { secret = await createRoom(await encodeBatch({ title: '', created: Date.now(), txs: [tx], labels: {}, src: null, signing: 'link' })) } finally { globalThis.fetch = real }
+  const p = await chrome.page()
+  await p.cdp('Page.addScriptToEvaluateOnNewDocument', { source: `const original = window.fetch; window.reads = 0
+    window.fetch = (url, init) => { if (String(url).endsWith('/read')) reads++; return original(String(url).replace('${host}', '${relay}'), init) }` })
+  sb.service.requests.length = 0
+  await p.go(`${app}#r/${secret}`)
+  await connect(p, A0)
+  await p.click('Sign transaction')
+  await p.confirmRpc('Sign')
+  await p.until("document.querySelector('.step-note')?.innerText === 'Shared'", 'the signature in the room')
+  expect(sb.service.requests).toEqual([])
+  await openPublish(p, 'Room details')
+  expect(await p.js("return document.querySelector('dialog.rpc-consent h2').innerText")).toBe('Publish to Safe API?')
+  await p.click('Publish')
+  for (let i = 0; !listed(tx)?.length; i++) { if (i > 100) throw new Error('Not listed'); await Bun.sleep(100) }
+  expect(listed(tx)).toEqual([A0.address])
+  await p.until("document.querySelector('.verify-toggle')?.innerText === 'Safe API' && document.querySelector('.signature-counts')?.innerText === '1 of 3 signed'", 'the room on the Safe API')
+  const reads = await p.js('return reads')
+  await p.js("window.dispatchEvent(new Event('focus'))")
+  await Bun.sleep(5500) // longer than a room waits between reads
+  expect(await p.js('return reads')).toBe(reads)
+  await leave(p)
+  sb.service.txs.delete(safeTxHash(tx))
+}, 60_000)

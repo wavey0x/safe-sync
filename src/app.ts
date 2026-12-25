@@ -10,7 +10,7 @@ import { LOGO } from './logos'
 import { icon, avatar, githubMark } from './icons'
 import { warmLinkWorkers } from './linkWorkers'
 import {
-  allSteps, batchId, batchKey, chainName, chainOf, checkedSafe, client, config, decodeBatch, decodeLink, DEFAULT_DRAFT_SIGNING, delegateHash, delegateTypedData, describe, domainHash, encodeReviewedBatch, execData,
+  allSteps, batchId, batchKey, chainName, chainOf, checkedSafe, client, config, decodeBatch, decodeLink, DEFAULT_DRAFT_SIGNING, delegateHash, delegateTypedData, describe, domainHash, encodeBatch, encodeReviewedBatch, execData,
   executedAt, executionOutcome, type Executed, findSafe, isStale, linesFromTx, linesFromTxBuilder, messageHash, msg, normalizeSig, onchainHash, parseActions, parseDraft, parseDraftPath, parseProposersPath, pickNonce, prepareTarget,
   type ProposerChanges, proposersPath, readSafe, replacementNonce, resolveNames, revertData, revertReason, safeTxHash, settingsFrom, short, sigOwner, SIGNINGS, signingOf, totpNow, txBuilderFrom,
   checkOperation, payloadKey, reviewBatch, reviewSafe, simulate, transactionClient, UnsafeTransaction, validProposerLabel, walletTypedData, ZERO,
@@ -56,6 +56,7 @@ type Row = {
 type RpcAction = 'review' | 'simulate' | 'sign' | 'approve' | 'propose' | 'execute'
 type RpcFor = (chainId: number) => RpcClient
 type Consent = { action: RpcAction; targets: Target[]; accept: (rpc: RpcFor) => void; warnings?: Row[] }
+type PublishConsent = { action: 'publish'; count: number }
 type Wallet = { info: { name: string; icon: string; rdns: string }; provider: any }
 /** Where the wallet menu opens: under the header's button, under Connect in a signing link's progress card, or in a footer. */
 type WalletAt = 'header' | 'card' | 'footer'
@@ -166,7 +167,7 @@ const S = {
   signing: false, executing: false, waiting: false, current: null as Row | null, execQueue: new Map<Row, RpcClient>(), gas: {} as Record<string, Gas>, // gas keyed "account:safeTxHash"
   open: new Set<string>(), notice: '', manualCopy: '' as '' | CopyAction, copied: '' as '' | CopyAction | 'saved' | 'file',
   settings: settingsFrom(store.get('safesync:settings', {})), settingsOpen: !!history.state?.settings, settingsChanged: false, closing: false,
-  consent: null as Consent | null,
+  consent: null as Consent | PublishConsent | null,
   edits: {} as Record<string, Edit>, chainQuery: '', customOnly: false, enterChainId: false, openChain: null as number | null, addingChain: null as number | null,
   // The proposers page: its Safes (from its link), and each one's proposers keyed "chainId:safe".
   pSafes: [] as Found[], pErrors: [] as string[], proposers: {} as Record<string, ProposerRead>,
@@ -1074,6 +1075,8 @@ function accessTools(access: Access) {
 // says who approved. What this browser sent and the chain hasn't confirmed yet is, so a reload goes on waiting for it
 // instead of approving twice.
 const sigKey = (r: { hash: Hex }) => `safesync:sig:${r.hash}`
+// The one way across: a private batch's signatures, once its owner chose to publish them.
+const published = new Map<Hex, Row['sigs']>()
 const proofPrefix = 'safesync:link-proof:'
 const proofKey = (h: Hex, owner: string) => `${proofPrefix}${h}:${owner}`
 const oldProofKey = (h: Hex) => `safesync:link-sig:${h}` // where an earlier version kept a link batch's signatures: still read
@@ -1334,7 +1337,7 @@ async function loadRow(r: Row) {
   const seq = (r.reads = (r.reads ?? 0) + 1)
   try {
     if (r.mode === 'service' && seq === 1) {
-      const stored = store.get<Record<string, { owner: Address; sig: Hex }>>(sigKey(r), {})
+      const stored = { ...store.get<Record<string, { owner: Address; sig: Hex }>>(sigKey(r), {}), ...published.get(r.hash) }
       for (const [k, s] of Object.entries(stored)) {
         const owner = await sigOwner(r.hash, s?.sig).catch(() => undefined)
         if (owner && owner.toLowerCase() === k && typeof s.owner === 'string' && eq(s.owner, owner))
@@ -3799,7 +3802,7 @@ function reviewStage() {
     ${mode === 'link' && S.link && !S.linkAccess && !checking ? html`
       <div class="row small room-choice">
         <div class="grow"><b>Collect signatures in one link</b>${info(`Open for seven days. ${ROOM_TIP}`)}</div>
-        <button ?disabled=${creatingRoom} @click=${startRoom}>${icon('cloud')}${creatingRoom ? 'Creating…' : 'Create room'}</button>
+        <button ?disabled=${creatingRoom} @click=${startRoom}>${icon('room')}${creatingRoom ? 'Creating…' : 'Create room'}</button>
       </div>
       ${roomError ? html`<div role="alert" class="errors">Could not create room. ${roomError}</div>` : nothing}
     ` : nothing}
@@ -3948,6 +3951,29 @@ function signaturesOnly(held: number) {
 const ROOM_TIP = 'Anyone with the link can read the batch and execute at quorum.'
 const saveBackup = () => saveFile(signedBatchUrl(base() + '#', S.batch!, proofs(S.rows), S.encoded, []), S.id)
 const backupButton = (ghost = false) => html`<button class=${ghost ? 'ghost' : nothing} ?disabled=${!shareReady()} @click=${saveBackup}>${icon('download')}Download backup</button>`
+
+/** What publishing would send, and why it can't yet. One owner's signature is all the Safe API needs to list a transaction. */
+function publishable() {
+  const rows = S.rows.filter(needsWork), off = rows.find(r => !svc.serviceUrl(r.tx.chainId))
+  const why = off ? `${chainName(off.tx.chainId)} has no Safe API`
+    : S.rows.some(r => !r.fatal && r.chainNonce === undefined) ? 'Every Safe must be read first'
+    : rows.some(r => !validSigs(r).length) ? `${rows.length > 1 ? 'Each transaction needs' : 'Needs'} an owner's signature first` : undefined
+  return { rows, why, ready: rows.length > 0 && !why && onPage() && !S.signing && !S.executing && !S.merging }
+}
+function publishButton() {
+  const { rows, why, ready } = publishable()
+  return rows.length ? html`<button class="ghost" data-tip=${why ?? nothing} aria-description=${why ?? nothing} ?disabled=${!ready}
+    @click=${() => { S.consent = { action: 'publish', count: rows.length }; update() }}>${icon('cloud')}Publish to Safe API</button>` : nothing
+}
+/** Opens the same transactions as a Safe API batch, whose page uploads the signatures. Going back returns to this one. */
+async function publish() {
+  const { signing: _, ...batch } = S.batch!, rows = S.rows
+  const encoded = await encodeBatch(batch)
+  if (S.rows !== rows || !onPage()) return
+  for (const r of rows) published.set(r.hash, { ...r.sigs })
+  toSend(false)
+  await openBatch(encoded, 'file')
+}
 
 /** A room shares by itself. It only takes space on the page when a signature might not reach the others. */
 function roomNotice(page: RoomSession) {
@@ -4253,15 +4279,15 @@ function batchView() {
     <h1 class="sr-only" tabindex="-1">${title}</h1>
     <div class="batch-head">${progress.bar}${tools}</div>
     <div id="batch-verification" ?hidden=${!S.showFingerprint}>
-      <span class="method small">${room ? icon('cloud') : how(mode, !!S.privatePage)}${room ? 'Room' : method.label}</span>
+      <span class="method small">${room ? icon('room') : how(mode, !!S.privatePage)}${room ? 'Room' : method.label}</span>
       <p class="small muted">${about}</p>
       ${mode === 'link' && !room ? html`<p class="small muted">${S.urlReady && S.urlLength > MAX_MESSAGE ? LONG_TIP : SHARE_TIP}</p>` : nothing}
       <span class="small muted">Batch fingerprint</span>
       <button class="ghost fingerprint" aria-label=${`Copy full fingerprint for ${S.id}`} data-tip="Copy full fingerprint"
         @click=${copyClick(batchKey(b))}>${S.id}${icon('copy')}${icon('check')}</button>
-      ${mode === 'link' && S.showFingerprint ? html`
-        ${S.privatePage ? accessTools(S.privatePage.access) : signaturesOnly(heldSignatures())}${room ? backupButton(true) : nothing}
-      ` : nothing}
+      ${mode === 'link' && S.showFingerprint ? html`<div class="batch-actions">
+        ${S.privatePage ? accessTools(S.privatePage.access) : signaturesOnly(heldSignatures())}${room ? backupButton(true) : nothing}${publishButton()}
+      </div>` : nothing}
     </div>
     ${manualLink('batch', url)}
     ${S.rejectedProofs ? html`<div class="errors" role="alert">Excluded signatures that don't match this transaction or its current owners.</div>` : nothing}
@@ -4437,6 +4463,24 @@ function rpcDialog(prompt: Consent) {
       <button class=${warning.length ? 'bad-btn' : 'primary'} ?disabled=${blocked} @click=${confirm}>
         ${warning.length ? `${verb} anyway` : verb}
       </button>
+    </div>
+  </dialog>`
+}
+
+/** Leaving a private batch's privacy behind takes a second, deliberate click: Cancel has the focus. */
+function publishDialog(prompt: PublishConsent) {
+  const confirm = () => {
+    if (S.consent !== prompt || !publishable().ready) return
+    S.consent = null
+    document.querySelector<HTMLDialogElement>('.rpc-consent')?.close()
+    void publish()
+  }
+  return html`<dialog class="rpc-consent" aria-labelledby="publish-title" aria-describedby="publish-note" @cancel=${cancelConsent}>
+    <h2 id="publish-title">Publish ${prompt.count > 1 ? `${prompt.count} transactions ` : ''}to Safe API?</h2>
+    <p id="publish-note" class="warn"><strong>This can't be undone.</strong> Anyone can then read this batch, and execute it once enough owners sign.</p>
+    <div class="row">
+      <button class="ghost" autofocus @click=${cancelConsent}>Cancel</button>
+      <button class="bad-btn" ?disabled=${!publishable().ready} @click=${confirm}>${icon('cloud')}Publish</button>
     </div>
   </dialog>`
 }
@@ -4749,7 +4793,7 @@ function view(): TemplateResult {
   <main class=${wide ? 'wide' : welcome ? 'start' : ''} ?inert=${headerMenuOpen}>
     ${S.settingsOpen ? settingsView() : S.mode === 'batch' ? batchView() : S.mode === 'proposers' ? html`${stageBar(2, true)}${proposersView(proposal)}` : composeView()}
   </main>
-  ${S.consent && !S.settingsOpen ? rpcDialog(S.consent) : nothing}
+  ${!S.consent || S.settingsOpen ? nothing : S.consent.action === 'publish' ? publishDialog(S.consent) : rpcDialog(S.consent)}
   <span class="sr-only" role="status">${S.copied === 'batch' || S.copied === 'proposers' ? 'Link copied' : S.copied === 'code' ? 'Access code copied' : S.copied === 'export' ? 'Signatures copied' : ''}</span>
   ${S.dropping ? html`<div class="drop-over" aria-hidden="true"><span>${icon('upload')}${inBuilder() ? 'Drop JSON or a batch file' : 'Drop to open'}</span></div>` : nothing}`
 }
