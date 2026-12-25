@@ -16,7 +16,7 @@ async function request(action: 'create' | 'open' | 'read' | 'add', body: object)
     cache: 'no-store', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(15000),
   })
   if (response.status === 404) throw new ClosedRoom('Room expired or missing.')
-  if (response.status === 409) throw new ClosedRoom(action === 'create' ? 'Create a new room.' : 'Room full. Save a file to continue.')
+  if (response.status === 409) throw new ClosedRoom(action === 'create' ? 'Create a new room.' : 'Room full.')
   if (response.status === 429) throw new Error('Too many requests. Try again shortly.')
   if (response.status === 413) throw new Error('Batch too large for a room.')
   if (!response.ok || !response.body) throw new Error('Room request failed.')

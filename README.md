@@ -36,7 +36,7 @@ independently when its nonce is current.
 To collect signatures automatically, choose **Private via URL → Review → Create room**.
 Share one short link for all signers. The browser encrypts the batch and signatures before
 sending them to the relay. Everyone with the link can read the batch and execute at quorum.
-Rooms expire after seven days. **Save file** exports an ordinary, unencrypted copy.
+Rooms expire after seven days. **Download backup** in the batch details exports an ordinary, unencrypted copy.
 To use your own build, paste a room link into **Safe address** on localhost.
 
 ## Develop

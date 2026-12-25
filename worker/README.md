@@ -49,7 +49,7 @@ stable for the lifetime of outstanding rooms. Vercel continues to serve the comm
 - The browser saves outgoing ciphertext before sending, retries on the next visible check
   or reopen, and clears each saved copy only when that exact record comes back. Reopen on
   the same browser and origin to recover pending uploads. If storage fails, keep the tab
-  open or save a file. Imported proofs remain local. **Save file** exports a self-contained
+  open or save a file. Imported proofs remain local. **Download backup** in the batch details exports a self-contained
   ordinary batch with signatures. Treat the file as sensitive.
 - Browsers authenticate the batch before decoding it, skip bad records, recover signers
   per transaction and check current Safe state through configured RPCs. There is no owner

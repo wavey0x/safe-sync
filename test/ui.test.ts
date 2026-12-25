@@ -885,7 +885,7 @@ ui('Copy link confirms only a completed write, stays in place and never creates 
     return [path.animationName, path.strokeDasharray, !!document.querySelector('.manual-copy')]`)).toEqual(['none', 'none', false])
 }, 15_000)
 
-ui('Simulate and the call view switch share the title and Safe rows on phones and desktops', async () => {
+ui('Simulate and the call view switch share the title row on desktops, and the title and Safe rows on phones', async () => {
   const tx: Tx = { chainId: SIMPLE_CHAIN_IDS[0], safe: sb.team, nonce: 0, to: sb.team, value: '0', data: '0x', operation: 0 }
   const p = await chrome.page()
   await p.go(app + '#' + await encodeBatch({ title: '', created: Date.now(), txs: [tx], labels: {}, src: null, signing: 'link' }))
@@ -898,6 +898,9 @@ ui('Simulate and the call view switch share the title and Safe rows on phones an
       const box = s => document.querySelector(s).getBoundingClientRect()
       const action = box('.simulate'), toggle = box('.calls-title .segs'), title = box('#calls-heading')
       const label = box('.call-sources span'), addr = box('.call-sources .tap'), calls = box('.review-calls .change')
+      const mid = r => r.top + r.height / 2
+      if (innerWidth > 680) return toggle.right === calls.right && action.right <= toggle.left && title.right < action.left &&
+        [title, action].every(r => Math.abs(mid(r) - mid(toggle)) <= 1.5) && Math.max(toggle.bottom, title.bottom) <= label.top && addr.bottom <= calls.top
       return action.left === toggle.left && action.right === toggle.right && toggle.right === calls.right &&
         action.bottom <= toggle.top && toggle.top - action.bottom <= 4 &&
         title.top >= action.top && title.bottom <= action.bottom && label.top >= toggle.top - 1 &&
@@ -962,7 +965,7 @@ ui('Phone actions stay aligned from connect to copy and a recipient can forward 
   await recipient.click('Copy link')
   expect(await recipient.copied()).toBe(signed)
   expect((await phoneFlow(recipient, ['Connect', 'Copied!'], 'Connect')).issues).toEqual([])
-  expect(await recipient.js("return document.querySelector('.signature-panel [role=status]').textContent")).toBe('Signed link copied')
+  expect(await recipient.js("return document.querySelector('.share-status').textContent")).toBe('Signed link copied')
   expect(await recipient.js("return !!document.querySelector('header .account')")).toBe(false)
   await resize(recipient, 390)
   await recipient.click('1 of 2 signed')
@@ -1029,7 +1032,13 @@ ui('Desktop signing keeps one wallet, aligned actions, and one expandable tally 
             rect(document.querySelector('.batch .title-row')).bottom !== rect(document.querySelector('.batch')).bottom) issues.push('space below title')
         const buttons = all('.flow-buttons button')
         if (buttons.map(b => b.innerText).join() !== ${JSON.stringify(labels.join())}) issues.push('wrong actions')
-        if (!aligned([...buttons, ...all('.flow-stages .step-n')])) issues.push('step alignment')
+        // Each action starts at its own step's left edge, directly beneath it.
+        const steps = all('.flow-stages li'), names = steps.map(s => s.querySelector('.step-label').innerText)
+        for (const b of buttons) {
+          const step = rect(steps[names.indexOf(b.matches('.share-action') ? 'Share' : b.innerText)] ?? document.body), r = rect(b)
+          if (Math.abs(step.left - r.left) > 1 || r.top < step.bottom || r.top - step.bottom > 12) issues.push('action not beneath its step')
+        }
+        if (!aligned(all('.flow-stages .step-n')) || !aligned(buttons)) issues.push('step alignment')
         if (buttons.length === 2 && Math.abs(rect(buttons[0]).width - rect(buttons[1]).width) > 1) issues.push('button widths')
         if (!aligned(all('.identity .chain-name, .identity .copy, .identity .nonce, .signed-head .tool, .signature-counts'))) issues.push('Safe row')
         if (rect(document.querySelector('.review-calls')).top > 280) issues.push('extra rows before calls')
@@ -1124,7 +1133,7 @@ ui('The compact file controls import a payload, reopen a batch and add signature
   await p.until(p.button('Sign 3'), 'the three local calls', 5000)
   await p.click('Sign 3')
   await p.confirmRpc('Sign')
-  await p.until("document.body.innerText.includes('You signed 3 of 3')", 'a signature on every Safe', 5000)
+  await p.until("document.querySelector('.flow-stages li:nth-child(2).done')", 'a signature on every Safe', 5000)
   // The lower threshold on the final Safe puts Execute next to only that count.
   await p.until(p.button('Execute'), 'the single ready row', 5000)
   expect(await p.js("return [...document.querySelectorAll('.transactions .count')].map(el => el.ariaLabel)"))
@@ -1143,7 +1152,7 @@ ui('The compact file controls import a payload, reopen a batch and add signature
       const button = document.querySelector('.share-action'), label = document.querySelector('.flow-stages li:last-child .step-label')
       const b = button.getBoundingClientRect(), l = label.getBoundingClientRect()
       return button.innerText === 'Copy signed link' && b.width > 0 && l.height < 24 &&
-        (innerWidth <= 680 ? l.bottom < b.top : l.right < b.left && Math.abs(l.top + l.height / 2 - b.top - b.height / 2) <= 1) &&
+        l.bottom < b.top && (innerWidth <= 680 || Math.abs(label.parentElement.getBoundingClientRect().left - b.left) <= 1) &&
         document.documentElement.scrollWidth === document.body.clientWidth
     `)).toBe(true)
   }

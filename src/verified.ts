@@ -28,7 +28,7 @@ type Onchain = Pick<SafeProxy, 'runtimeHash' | 'blockNumber'>
 export type Origin = { called: Contract; impl?: Implementation; onchain?: never }
   | { called: { chainId: number; address: Address; name: 'SafeProxy'; match?: never }; impl: Implementation; onchain: Onchain }
 /** Why an external call isn't decoded: not looked up (yet), being looked up, the lookup failed, or it can't be. */
-export type Look = { state: 'idle' | 'deferred' | 'loading' | 'error' | 'final'; why: string }
+export type Look = { state: 'idle' | 'deferred' | 'loading' | 'error' | 'final'; why: string; offer?: boolean }
 export type Explained = { fn: AbiFunction; args: readonly unknown[]; from: Origin } | Look
 
 type Entry<T> = { state: 'loading'; pending?: Promise<void> } | { state: 'ok'; v: T }

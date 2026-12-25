@@ -2466,8 +2466,9 @@ function reviewOf(tx: Tx) {
       requested.add(key)
     }
     if (!allowed && s.look && s.look.state !== 'final') {
+      // One choice covers every call, so only the first offers it.
+      s.look = { state: 'deferred', why: 'No cached ABI for this call. Choose Decode to look it up.', offer: !deferred }
       deferred = true
-      s.look = { state: 'deferred', why: 'No cached ABI for this call. Choose Decode with Sourcify to look it up.' }
     }
   }
   const result = { ...reviewKeys(tx, list), deferred, current: () => allowed === lookupAllowed() && current() }
@@ -2475,8 +2476,8 @@ function reviewOf(tx: Tx) {
   return result
 }
 const retryLookup = (s: Step, tx: Tx) => verified.lookup(tx.chainId, s.target, s.data, lookupAllowed(), true, s.op === 0 ? tx.safe : undefined)
-const lookupChoice = () => html`<button class="ghost text-btn" data-tip="Sourcify receives only chain IDs and contract addresses. For a missing Safe proxy, your RPC may be asked for code and storage."
-  @click=${() => { S.allowLookup = true; verified.beginReview(); update() }}>Decode with Sourcify</button>`
+const lookupChoice = () => html`<button class="ghost" aria-label="Decode with Sourcify" data-tip="Sourcify receives only chain IDs and contract addresses. For a missing Safe proxy, your RPC may be asked for code and storage."
+  @click=${() => { S.allowLookup = true; verified.beginReview(); update() }}>Decode</button>`
 const decoding = (s: Step) => s.look?.state === 'idle' || s.look?.state === 'loading'
 const MAX_SHOWN = 300_000
 /** Load source only on request. Each call can show its own contract or proxy implementation. */
@@ -2789,7 +2790,7 @@ function callList(list: Step[], txs: Tx[], labels: Record<string, string>, share
       ${numbered ? html`<span class="n" aria-hidden="true">${i + 1}</span>` : nothing}
       <div class="call">
         <div class="call-line">${callSummary(s, labels, parent ? undefined : txs[0].safe, mark, showPrevious, d)}
-          ${s.look?.state === 'error' ? html`<button class="ghost" @click=${() => txs.forEach(tx => void retryLookup(s, tx))}>Retry lookup</button>` : nothing}</div>
+          ${s.look?.state === 'error' ? html`<button class="ghost" @click=${() => txs.forEach(tx => void retryLookup(s, tx))}>Retry lookup</button>` : s.look?.offer ? lookupChoice() : nothing}</div>
         ${sharedTarget ? nothing : html`<div class="on"><span class="muted">on</span> <span>${tapAddr(s.target, labels)}</span></div>`}
         ${details}
         ${s.nested ? callList(s.nested.calls, txs, labels, s.fn === 'multicall', { parent: path + '.' }) : nothing}
@@ -2868,7 +2869,7 @@ function simulationAction() {
   const result = passed === rows.length ? { text: 'Simulation Successful', mark: icon('check'), tone: 'good' }
     : rows.every(wouldRevert) ? { text: 'Simulation Reverted', mark: icon('close'), tone: 'bad' } : null
   const label = result ? `${result.text}. Simulate again` : retry && !busy ? 'Simulate again' : nothing
-  return html`<button class=${`text-btn simulate ${result?.tone ?? ''}`} aria-haspopup="dialog" aria-label=${label} aria-live="polite"
+  return html`<button class=${`ghost text-btn simulate ${result?.tone ?? ''}`} aria-haspopup="dialog" aria-label=${label} aria-live="polite"
     ?disabled=${busy || S.signing || S.executing || S.waiting} @click=${simulateCalls}>
     ${busy ? busyLine('Simulating') : result ? html`${result.mark}${result.text}`
       : retry && rows.length > 1 ? html`${icon('refresh')} ${passed}/${rows.length} passed`
@@ -2907,7 +2908,6 @@ function reviewView(txs: Tx[], labels: Record<string, string>) {
     <div class="title-row calls-title">
       <h2 id="calls-heading" tabindex="-1">${S.mode === 'batch' && narrow.matches ? 'Calls' : 'Contract calls'}</h2>
       ${S.mode === 'batch' ? simulationAction() : nothing}
-      ${reviewed.some(r => r.deferred) ? lookupChoice() : nothing}
       <span class="segs mini" role="group" aria-label="Show calls as">${view(false, 'Decoded')}${view(true, 'Raw')}</span>
     </div>
     ${S.mode === 'batch' && S.rows.length === 1 ? simulationNote(S.rows[0]) : nothing}
@@ -3563,7 +3563,7 @@ const SIGNING_TEXT: Record<Signing, { label: string; about: string; status?: str
   link: { label: 'Private via URL',
     about: 'Nothing goes to the Safe service. Anyone with the link can read it unless you require a code in Review. Your RPC sees calldata. Ordinary links look up contract addresses on Sourcify.',
     signer: 'The link carries signatures. Anyone with enough signatures can execute. Your RPC sees calldata. Sourcify receives chain IDs and contract addresses.' },
-  onchain: { label: 'Approve on-chain', status: 'Approvals on-chain · gas required',
+  onchain: { label: 'Approve on-chain', status: 'On-chain',
     about: "Each signer sends an approveHash transaction to each Safe and pays its gas. Approvals are public and stay on-chain, so anyone can count them. Nothing goes to the Safe service.",
     signer: 'Each approval is public and costs gas. Safe Sync reads approvals directly from the Safe.' },
 }
@@ -3959,15 +3959,17 @@ type StepAt = 'todo' | 'now' | 'done'
 const stepMark = (n: number, state: StepAt) => html`<span class=${`step-n ${state}`} aria-hidden="true">${state === 'done' ? '✓' : n}</span>`
 const SHARE_TIP = 'Signing sends nothing: your signature is only in this link and this browser. Send the link to the other signers, privately if the batch is private.'
 
-type Flow = { sign: StepAt; share: StepAt; signing: unknown; under: unknown }
-type FlowStep = { name: 'Connect' | 'Sign' | 'Share' | 'Execute'; state: StepAt }
+/** The step names, and what each says once it's done. */
+const STEP_DONE = { Connect: 'Connected', Sign: 'Signed', Approve: 'Approved', Propose: 'Proposed', Share: 'Share', Execute: 'Execute' }
+/** What an owner or proposer does here. Only a link that carries its signatures needs sharing afterwards. */
+type Flow = { name: 'Sign' | 'Approve' | 'Propose'; sign: StepAt; share?: StepAt; action: unknown }
+type FlowStep = { name: keyof typeof STEP_DONE; state: StepAt }
 
 function workflow(steps: FlowStep[]) {
-  if (!steps.length) return nothing
   return html`<ol aria-label="Progress" class="flow-stages">
     ${steps.map(({ name, state }, i) => html`<li class=${state} aria-current=${state === 'now' ? 'step' : nothing}>
       ${stepMark(i + 1, state)}
-      <span class="step-label">${state !== 'done' ? name : name === 'Connect' ? 'Connected' : name === 'Sign' ? 'Signed' : name}</span>
+      <span class="step-label">${state === 'done' ? STEP_DONE[name] : name}</span>
       ${state === 'done' && name === 'Share' ? html`<span class="sr-only"> complete</span>` : nothing}
     </li>`)}
   </ol>`
@@ -3983,59 +3985,61 @@ function signaturesOnly(held: number) {
 }
 
 const ROOM_TIP = 'Anyone with the link can read the batch and execute at quorum.'
-function roomStatus(page: RoomSession) {
-  const waiting = page.pending.size, expires = new Date(page.expires)
-  const status = page.sealFailed ? 'Could not share a signature. Save a file before leaving.'
-    : page.error ? page.error : waiting ? page.uploadError ?? 'Sharing…'
-    : page.shared ? 'Shared' : page.synced ? 'Up to date' : 'Checking…'
-  return html`<div class="row small room-status">
-    <div class="grow">
-      <b>Signing room</b>${info(`Shares signatures as you sign, until ${expires.toLocaleString()}. ${ROOM_TIP}`)}
-      <span role="status">${status}</span>
-      <span class="muted"> · Expires ${expires.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}</span>
-      ${waiting ? html`<div class="warn">${waiting} unconfirmed. ${page.unsaved || page.closed ? 'Keep this tab open or save a file.' : 'Saved in this browser until shared.'}</div>` : nothing}
-    </div>
-    ${!page.closed ? html`<button class="ghost icon-btn" aria-label="Refresh room" data-tip="Check for signatures" @click=${() => pollRoom(page)}>${icon('refresh')}</button>` : nothing}
-    ${waiting && !page.closed ? html`<button ?disabled=${page.reading} @click=${() => pollRoom(page)}>Retry</button>` : nothing}
-    <button class="ghost" ?disabled=${!shareReady()} @click=${() =>
-      saveFile(signedBatchUrl(base() + '#', S.batch!, proofs(S.rows), S.encoded, []), S.id)}>${icon('download')}Save file</button>
+const saveBackup = () => saveFile(signedBatchUrl(base() + '#', S.batch!, proofs(S.rows), S.encoded, []), S.id)
+const backupButton = (ghost = false) => html`<button class=${ghost ? 'ghost' : nothing} ?disabled=${!shareReady()} @click=${saveBackup}>${icon('download')}Download backup</button>`
+
+/** A room shares by itself. It only takes space on the page when a signature might not reach the others. */
+function roomNotice(page: RoomSession) {
+  const waiting = page.pending.size, problem = page.error ?? (waiting ? page.uploadError : undefined)
+  const risk = page.sealFailed || page.closed || waiting > 0 && page.unsaved
+  if (!problem && !risk) return nothing
+  const text = [!waiting || page.closed ? problem : '', page.sealFailed ? 'Signature not shared' : waiting ? `${plural(waiting, 'signature')} not shared` : '', risk && (waiting || page.sealFailed) ? 'Keep this tab open' : '']
+  return html`<div class="notice row room-notice" role="status">
+    <span class="grow" data-tip=${waiting && !risk ? 'Saved in this browser' : nothing}>${text.filter(Boolean).map(t => t!.replace(/\.$/, '')).join('. ')}</span>
+    ${page.closed ? nothing : html`<button ?disabled=${page.reading} @click=${() => pollRoom(page)}>Retry</button>`}
+    ${risk ? backupButton() : nothing}
   </div>`
 }
+/** What became of a signature made here, once there is one. */
+const roomProgress = () => !room || room.closed || room.sealFailed || room.error || room.pending.size && room.uploadError ? ''
+  : room.pending.size ? 'Sharing…' : room.shared ? 'Shared' : ''
 
-function signaturePanel({ flow, execute, viewerTitle }: { flow?: Flow; execute?: TemplateResult; viewerTitle?: TemplateResult } = {}) {
-  const steps: FlowStep[] = []
-  if (flow || execute) steps.push({ name: 'Connect', state: S.account ? 'done' : 'now' })
-  if (flow) steps.push({ name: 'Sign', state: flow.sign })
-  if (flow && !room) steps.push({ name: 'Share', state: flow.share })
+/** Passing the batch on. It's the Share step's action while there is one, and otherwise a tool beside the title. */
+function shareState() {
+  const held = !room && heldSignatures() > 0, long = S.urlReady && S.urlLength > MAX_MESSAGE
+  return { held, long, complete: S.copied === (long ? 'file' : 'link'),
+    confirmation: room ? 'Room link copied' : long ? (held ? 'Signed file saved' : 'File saved') : held ? 'Signed link copied' : 'Link copied' }
+}
+function shareButton(step?: StepAt, full = false) {
+  const { held, long, complete, confirmation } = shareState()
+  const short = long ? 'Save file' : 'Copy link'
+  const label = !full ? short : long ? (held ? 'Save signed file' : 'Save as file') : held ? 'Copy signed link' : short
+  const feedback = full ? confirmation : long ? 'File saved' : 'Link copied'
+  return html`<button class=${`share-action${step ? '' : ' ghost text-btn'}${complete ? ' good' : step === 'now' ? ' glint' : ''}`}
+    aria-label=${!full && held ? `${label} with signatures` : label}
+    data-tip=${long && !complete ? LONG_TIP : nothing} ?disabled=${!shareReady()} @click=${long ? saveSigned : () => copyAction('link')}>
+    ${long ? html`${icon(complete ? 'check' : 'download')}<span data-alt=${complete ? label : feedback}>${complete ? feedback : label}</span>` : copyLabel('link', label)}
+  </button>`
+}
+function shareStatus() {
+  const { complete, confirmation } = shareState()
+  return html`<span class="sr-only share-status" role="status">${complete ? confirmation : S.copied === 'signature' ? 'Signature data copied' : ''}</span>`
+}
+
+/** The steps, each with its action beneath its own name. On a phone the actions share a row below them. */
+function signaturePanel({ flow, execute, note }: { flow?: Flow; execute?: TemplateResult; note?: string }) {
+  const steps: FlowStep[] = [{ name: 'Connect', state: S.account ? 'done' : 'now' }]
+  if (flow) steps.push({ name: flow.name, state: flow.sign })
+  if (flow?.share) steps.push({ name: 'Share', state: flow.share })
   if (execute) steps.push({ name: 'Execute', state: S.account ? 'now' : 'todo' })
-
-  // Keep forwarding available without a wallet. Only render the action for the current step.
-  const walletAction = !S.account ? walletButton('card', true) : execute ?? (flow?.sign === 'now' ? flow.signing : undefined)
-  const paired = !!viewerTitle || !!walletAction && (narrow.matches || !execute)
-  const held = heldSignatures(), long = S.urlReady && S.urlLength > MAX_MESSAGE
-  const [shortLabel, shortFeedback] = long ? ['Save file', 'File saved'] : ['Copy link', 'Link copied']
-  const label = room ? 'Copy room link' : paired ? shortLabel : long ? (held ? 'Save signed file' : 'Save as file') : (held ? 'Copy signed link' : 'Copy link')
-  const confirmation = room ? 'Room link copied' : !held ? shortFeedback : long ? 'Signed file saved' : 'Signed link copied'
-  const feedback = paired ? shortFeedback : confirmation
-  const complete = S.copied === (long ? 'file' : 'link')
-  const next = !room && !viewerTitle && !execute && (flow ? flow.share === 'now' : !!S.account && held > 0)
-  return html`<div class="signature-panel">
-    ${S.privatePage?.error ? html`<div class="errors" role="alert">Could not encrypt the updated link. Keep this tab open. <button @click=${syncUrl}>Try again</button></div>` : nothing}
-    <div class="workflow">
-      ${viewerTitle ?? workflow(steps)}
-      <div class="flow-buttons">
-        ${viewerTitle ? html`<span class="muted small" role="status">Not an owner</span>` : nothing}
-        ${walletAction ? html`<div class="flow-act">${walletAction}</div>` : nothing}
-        <button class=${complete ? 'share-action good' : next ? 'share-action glint' : 'share-action'} aria-label=${!room && paired && held ? `${label} with signatures` : label}
-          data-tip=${long && !complete ? LONG_TIP : nothing} ?disabled=${!shareReady()} @click=${long ? saveSigned : () => copyAction('link')}>
-          ${long ? html`${icon(complete ? 'check' : 'download')}<span data-alt=${complete ? label : feedback}>${complete ? feedback : label}</span>` : copyLabel('link', label)}
-        </button>
-      </div>
-    </div>
-    ${flow?.under}
-    <span class="sr-only" role="status">${complete ? confirmation : S.copied === 'signature' ? 'Signature data copied' : ''}</span>
-    ${!long && S.bar === 'behind' ? html`<span class="small warn">Use Copy link to include all signatures. The address bar is out of date.</span>` : nothing}
-    ${S.rows.some(r => r.unsaved && Object.keys(r.sigs).length) ? html`<span class="small warn">Storage unavailable. ${long ? 'Save the file' : 'Copy the link'} before closing.</span>` : nothing}
+  const action = !S.account ? walletButton('card', true) : execute ?? flow?.action
+  return html`<div class="signature-panel workflow" style=${`--steps: ${steps.length}`}>
+    ${workflow(steps)}
+    ${action || note || flow?.share ? html`<div class="flow-buttons">
+      ${action || note ? html`<div class=${S.account ? 'flow-act second' : 'flow-act'}>${action}${note ? html`<span class="small muted" role="status">${note}</span>` : nothing}</div>` : nothing}
+      ${flow?.share ? shareButton(flow.share, !action) : nothing}
+    </div>` : nothing}
+    ${flow?.share ? shareStatus() : nothing}
   </div>`
 }
 
@@ -4111,7 +4115,7 @@ function progressView(role: 'participant' | 'viewer' | undefined) {
   // An owner's work is signing (or approving on-chain: sent counts as done, the chain confirms it); a proposer's is
   // proposing what nobody has proposed yet.
   const mode = S.batch ? signingOf(S.batch) : 'service', onchain = mode === 'onchain'
-  const [sign, signedWord, signing] = onchain ? ['approve', 'approved', 'Approving'] : ['sign', 'signed', 'Signing']
+  const [sign, signing] = onchain ? ['approve', 'Approving'] : ['sign', 'Signing']
   const isDone = (r: Row) => mine(r) || approving(r)
   const signs = S.account ? S.rows.filter(r => isDone(r) || canSign(r)) : []
   const proposals = S.account ? S.rows.filter(r => proposedByMe(r) || canPropose(r)) : []
@@ -4121,13 +4125,9 @@ function progressView(role: 'participant' | 'viewer' | undefined) {
   const both = signs.length > 0 && proposals.length > 0
   const scope = remaining < S.rows.length ? ` of ${S.rows.length}` : ''
   const action = [signs.length - signed && `${sign} ${signs.length - signed}`, proposals.length - proposed && `propose ${proposals.length - proposed}`].filter(Boolean).join(', ').replace(/^./, c => c.toUpperCase()) + scope
-  const progress = [signs.length && `${signedWord} ${signed} of ${both ? signs.length : S.rows.length}`,
-    proposals.length && `proposed ${proposed} of ${both ? proposals.length : S.rows.length}`].filter(Boolean).join(', ')
   const working = both ? 'Signing and proposing' : proposals.length ? 'Proposing' : signing
   const singleSign = S.rows.length === 1 && !S.waiting
   const confirming = S.rows.filter(approving).length
-  const finished = confirming ? `You submitted ${signed} of ${S.rows.length} approvals`
-    : S.rows.length > 1 ? `You ${progress}` : proposals.length ? 'Proposed' : signedWord.replace(/^./, c => c.toUpperCase())
   const reading = S.rows.filter(loadingRow).length, read = S.rows.length - reading
   const lookingUp = S.rows.some(checkingDelegation)
   const waitText = reading ? `Reading ${read} of ${S.rows.length} Safes` : lookingUp ? 'Checking proposer access…' : ''
@@ -4140,15 +4140,15 @@ function progressView(role: 'participant' | 'viewer' | undefined) {
   const uploading = S.rows.reduce((n, r) => n + pending(r).filter(x => x.uploading).length, 0) + S.rows.filter(r => r.proposing).length
   const notUploaded = S.rows.reduce((n, r) => n + pending(r).filter(x => !x.uploading).length, 0)
   const manual = S.rows.filter(r => r.svc === 'none' && needsWork(r) && Object.keys(r.sigs).length)
-  // A link batch is three steps for whoever signs here, and the last is the one that's missed: connect, sign, then share
-  // the link.
+  // The steps are the same for every method: connect, sign, and for a link that carries signatures the one that's missed,
+  // sharing it.
   // Shown before a wallet is connected too, while signatures are still wanted: most who open a signing link then are
   // there to sign.
   // Signatures are wanted while a Safe has fewer than its threshold, or will be: one still being read whose link held no
   // signature for it. A Safe read before its link's signatures count could be either, so the steps wait for it.
   const wanted = S.rows.some(r => { const k = status(r).kind; return k === 'collecting' || ((k === 'loading' || k === 'unknown') && !Object.keys(r.sigs).length) })
   const execStep = fullySigned()
-  const stepped = mode === 'link' && wanted && (S.account ? yours.length > 0 || undecided : true)
+  const stepped = !execStep && (yours.length > 0 || wanted && (!S.account || undecided))
   const ready = S.rows.filter(r => status(r).kind === 'ready').length
   const cur = S.current
   const signingNow = cur ? html`<div class="current">
@@ -4163,16 +4163,23 @@ function progressView(role: 'participant' | 'viewer' | undefined) {
         <div class="hashes"><span class="muted">domain hash</span><span class="mono">${domainHash(cur.tx)}</span></div>
         <div class="hashes"><span class="muted">message hash</span><span class="mono">${messageHash(cur.tx)}</span></div>`}
       </div>` : nothing
-  // Keep longer progress messages below the controls so the actions stay aligned.
+  const name = signs.length || !proposals.length ? onchain ? 'Approve' : 'Sign' : 'Propose'
+  const complete = yours.length > 0 && !remaining
   const flow: Flow | undefined = !stepped ? undefined : {
-    sign: !S.account ? 'todo' : yours.length && !remaining ? 'done' : 'now',
-    share: !yours.length || remaining ? 'todo' : owed() ? 'now' : 'done',
-    signing: S.signing ? html`<button @click=${() => stop()}>Pause</button>`
-      : html`<button class="glint" aria-label=${singleSign ? 'Sign transaction' : nothing} @click=${requestSign} ?disabled=${busy || undecided}>
-        ${icon('signature')}${S.waiting ? 'Waiting for wallet…' : singleSign || undecided ? 'Sign' : action}</button>`,
-    under: !S.account ? nothing : S.signing ? html`<b>${working} ${Math.min(done + 1, yours.length)} of ${yours.length}</b>${signingNow}`
-      : done && S.rows.length > 1 ? html`<span class="small muted" role="status">You ${progress}</span>` : nothing,
+    name, sign: !S.account ? 'todo' : complete ? 'done' : 'now',
+    share: mode !== 'link' || room ? undefined : !complete ? 'todo' : owed() ? 'now' : 'done',
+    action: S.signing ? html`<button @click=${() => stop()}>Pause</button>`
+      : !complete ? html`<button class="glint" aria-label=${singleSign ? `${name} transaction` : nothing} @click=${requestSign} ?disabled=${busy || undecided}>
+        ${icon('signature')}${S.waiting ? 'Waiting for wallet…' : singleSign || undecided ? name : action}</button>`
+      : mode === 'link' || !notUploaded && !manual.length ? undefined : html`
+        ${notUploaded ? html`<button @click=${refresh}>Retry upload (${notUploaded})</button>` : nothing}
+        ${manual.length ? html`<button aria-label="Copy signatures" @click=${() => copyAction('export')}>${copyLabel('export', 'Copy signatures', 'signature')}${manual.map(r => chainChip(r.tx.chainId))}</button>` : nothing}`,
   }
+  // What to know about the step goes beside its action.
+  const note = !S.account ? (!flow && ready ? `${ready} ready to execute` : '') : S.signing ? `${working} ${Math.min(done + 1, yours.length)} of ${yours.length}`
+    : !flow ? (room?.pending.size ? roomProgress() : '')
+    : [complete && done < S.rows.length && `${done} of ${S.rows.length}`,
+      done && (room ? roomProgress() : confirming ? 'Confirming…' : uploading && !notUploaded && 'Uploading…')].filter(Boolean).join(' · ')
   // Fully signed: executing is what's left, for anyone with a wallet and gas. The step stands for every Safe that can go
   // now; one at a time, each on its own network.
   const allExecuted = executed > 0 && executed === S.rows.length
@@ -4183,25 +4190,11 @@ function progressView(role: 'participant' | 'viewer' | undefined) {
       : html`<button class=${queueable.length && !busy ? 'glint' : nothing} ?disabled=${!queueable.length || busy}
           data-tip=${queueable.length ? nothing : 'Nothing can execute yet: each Safe\'s row says why'}
           @click=${() => queueExecutions(queueable)}>${S.waiting ? 'Waiting for wallet…' : `Execute${queueable.length > 1 ? ` ${queueable.length}` : ''}`}</button>`
-  return html`
-  ${allExecuted ? executedView() : flow || exec ? signaturePanel({ flow, execute: exec }) : html`
-    ${!S.account && mode === 'link' ? nothing : !S.account ? html`<div class="row connect-row">
-      <strong class="grow">${ready ? `${ready} ready to execute` : onchain ? 'On-chain approvals' : 'Signatures'}</strong>${walletButton('card')}</div>`
-    : S.signing ? html`<div class="row"><b class="grow">${working} ${Math.min(done + 1, yours.length)} of ${yours.length}</b><button @click=${() => stop()}>Pause</button></div>
-      ${signingNow}`
-    : remaining ? html`<div class="row">
-        <strong class="grow" role="status">You ${progress}</strong>
-        <button class="glint" @click=${requestSign} ?disabled=${busy}>${icon('signature')}${S.waiting ? 'Waiting for wallet…' : action}</button>
-      </div>`
-    : yours.length ? html`<div class="row">
-        <span class="done-msg grow">✓ ${finished}${(uploading && !notUploaded) || confirming ? html` <span class="muted small">${confirming ? 'confirming…' : 'uploading…'}</span>` : nothing}</span>
-        ${notUploaded ? html`<button @click=${refresh}>Retry upload (${notUploaded})</button>` : nothing}
-        ${manual.length ? html`<button aria-label="Copy signatures" @click=${() => copyAction('export')}>${copyLabel('export', 'Copy signatures', 'signature')}${manual.map(r => chainChip(r.tx.chainId))}</button>` : nothing}
-      </div>`
+  return { shares: !!flow?.share, finished: allExecuted, view: html`
+  ${allExecuted ? executedView() : flow || exec || !S.account ? html`${signaturePanel({ flow, execute: exec, note })}${S.signing ? signingNow : nothing}`
     : undecided ? nothing
     : role === 'participant' ? html`<div class="muted">Nothing left for you to ${sign}</div>`
     : role === 'viewer' ? html`<div class="muted small" role="status">Not an owner</div>` : nothing}
-    ${mode === 'link' ? signaturePanel() : nothing}`}
   ${!allExecuted && (waitText || executed || offerQueue || (!exec && S.executing)) ? html`<div class="row small execution-row">
     <div class="grow stack">
       ${waitText ? busyLine(waitText) : nothing}
@@ -4210,12 +4203,17 @@ function progressView(role: 'participant' | 'viewer' | undefined) {
     ${offerQueue ? html`<button ?disabled=${simulating()} @click=${() => queueExecutions(queueable)}>Queue all executions</button>` : nothing}
     ${S.executing && !exec ? html`<button @click=${() => stop()}>Stop</button>` : nothing}
   </div>` : nothing}
-  ${progressNotes(mode)}`
+  ${progressNotes(mode)}` }
 }
 
 function progressNotes(mode: Signing) {
   const failed = S.rows.filter(wouldRevert)
+  const long = S.urlReady && S.urlLength > MAX_MESSAGE
   return html`${failed.length ? html`<div class="errors" role="alert">${revertSummary(failed)}</div>` : nothing}
+  ${room ? roomNotice(room) : nothing}
+  ${S.privatePage?.error ? html`<div class="errors" role="alert">Could not encrypt the updated link. Keep this tab open. <button @click=${syncUrl}>Try again</button></div>` : nothing}
+  ${mode === 'link' && !long && S.bar === 'behind' ? html`<span class="small warn">Use Copy link to include all signatures. The address bar is out of date.</span>` : nothing}
+  ${mode === 'link' && S.rows.some(r => r.unsaved && Object.keys(r.sigs).length) ? html`<span class="small warn">Storage unavailable. ${long ? 'Save the file' : 'Copy the link'} before closing.</span>` : nothing}
   ${!storageOk ? html`<div class="notice">This browser can't save signatures</div>` : nothing}
   ${S.notice ? html`<div class="notice" role="status">${S.notice}</div>` : nothing}
   ${S.manualCopy === 'export' || mode === 'link' && (S.manualCopy === 'link' || S.manualCopy === 'signature') ? html`<div class="row small"><span class="grow">Clipboard unavailable. Select and copy the text below.</span>
@@ -4260,7 +4258,8 @@ function batchView() {
   if (!S.batch) return html`<section class="card">${busyLine('Checking batch…')}</section>`
   const b = S.batch, mode = signingOf(b), method = SIGNING_TEXT[mode]
   const compact = mode === 'link' && S.rows.length === 1
-  const about = room ? 'This browser checks signatures and current Safe owners. Your RPC sees calldata. Keep the room link private.' : S.privatePage ? PROTECTED_TIP : method.signer ?? method.about
+  const about = room ? `${ROOM_TIP} Your RPC sees calldata. Expires ${new Date(room.expires).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}.`
+    : S.privatePage ? PROTECTED_TIP : method.signer ?? method.about
   const url = mode === 'link' ? '' : `${base()}#${S.encoded}`
   const title = titleFor(b.txs)
   const toggleDetails = () => { S.showFingerprint = !S.showFingerprint; S.showCode = false; update() }
@@ -4275,6 +4274,11 @@ function batchView() {
     ? 'participant' : nonOwnerWhileCollecting() ? 'viewer' : undefined
   const records = S.rows.map(r => signingRecord(r, b, own, compact, shared, role === 'viewer'))
   const viewer = mode === 'link' && role === 'viewer'
+  const progress = viewer ? undefined : progressView(role)
+  // The link is a step while signatures travel in it. Everywhere else it's a tool, in the same place for every method.
+  const linkTools = mode !== 'link' || progress?.shares || progress?.finished ? nothing : html`<div class="batch-tools">
+    ${room ? html`<span class="method small">${icon('cloud')}Room${info(about)}</span>` : nothing}
+    ${viewer ? html`<span class="small muted" role="status">Not an owner</span>` : nothing}${shareButton()}${shareStatus()}</div>`
   const titleRow = html`<div class="title-row">
       <h1 tabindex="-1"><button class="ghost review-jump" aria-controls="calls-heading"
         aria-label=${`${title}. Review calls`} data-tip="Review calls" @click=${reviewCalls}>
@@ -4287,31 +4291,30 @@ function batchView() {
           : html`<button class="ghost text-btn batch-copy" aria-label="Copy link" @click=${() => copyAction('batch')}>${copyLabel('batch', 'Copy link')}</button>`}
         <button class="ghost icon-btn" aria-label="Refresh" data-tip="Read every Safe again" @click=${refresh}
           ?disabled=${S.signing || S.executing || S.waiting}>${icon('refresh')}</button>
-      </div>` : nothing}
+      </div>` : linkTools}
       <button class="ghost verify-toggle" aria-label="Batch details" aria-expanded=${S.showFingerprint} aria-controls="batch-verification"
         data-tip=${S.showFingerprint ? nothing : 'Batch details'} @click=${toggleDetails}>${icon('info')}</button>
     </div>`
   return html`
   <section class=${viewer ? 'card batch viewer' : 'card batch'} @keydown=${escapeDetails}>
-    ${viewer ? signaturePanel({ viewerTitle: titleRow }) : titleRow}
+    ${titleRow}
     <div id="batch-verification" ?hidden=${!S.showFingerprint}>
-      ${mode === 'link' ? html`<span class="method small">${room ? icon('cloud') : how(mode, !!S.privatePage)}${room ? 'Private via room' : method.label}</span>` : nothing}
+      ${mode === 'link' && !room ? html`<span class="method small">${how(mode, !!S.privatePage)}${method.label}</span>` : nothing}
       <span class="small muted">Batch fingerprint</span>
       <button class="ghost fingerprint" aria-label=${`Copy full fingerprint for ${S.id}`} data-tip="Copy full fingerprint"
         @click=${copyClick(batchKey(b))}>${S.id}${icon('copy')}${icon('check')}</button>
       ${mode === 'link' && S.showFingerprint ? html`
-        <p class="small muted">${about}</p>
-        ${room ? nothing : html`<p class="small muted">${S.urlReady && S.urlLength > MAX_MESSAGE ? LONG_TIP : SHARE_TIP}</p>`}
-        ${S.privatePage ? accessTools(S.privatePage.access) : signaturesOnly(heldSignatures())}
+        ${room ? nothing : html`<p class="small muted">${about}</p>
+        <p class="small muted">${S.urlReady && S.urlLength > MAX_MESSAGE ? LONG_TIP : SHARE_TIP}</p>`}
+        ${S.privatePage ? accessTools(S.privatePage.access) : signaturesOnly(heldSignatures())}${room ? backupButton(true) : nothing}
       ` : nothing}
     </div>
-    ${room ? roomStatus(room) : nothing}
     ${manualLink('batch', url)}
     ${S.rejectedProofs ? html`<div class="errors" role="alert">Excluded signatures that don't match this transaction or its current owners.</div>` : nothing}
     ${viewer ? progressNotes(mode) : nothing}
   </section>
 
-  ${viewer ? nothing : html`<section class="card sticky" aria-label="Batch progress">${progressView(role)}</section>`}
+  ${viewer ? nothing : html`<section class="card sticky" aria-label="Batch progress">${progress!.view}</section>`}
 
   ${reviewView(b.txs, b.labels)}
 

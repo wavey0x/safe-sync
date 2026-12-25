@@ -36,36 +36,34 @@
 .batch .review-jump:hover:enabled { color: var(--hover); background: transparent; }
 .card.review-calls { scroll-margin-top: 12px; }
 .card.review-calls .calls-title { gap: 4px 8px; }
+.calls-title h2 { margin-right: auto; }
+.simulate { gap: 5px; }
+.simulate .icon { width: 14px; height: 14px; }
+.simulate.good { color: var(--good); }
+.simulate.bad { color: var(--bad); }
+.simulate.bad:hover:enabled { background: var(--negative); }
+/* On a phone, two rows: the title and source on the left, and the controls on the right. */
 @media (max-width: 680px) {
-  .card.review-calls .calls-title:not(:has(.simulate)) .text-btn { order: 1; }
+  .review-calls:has(.simulate) {
+    grid-template-columns: max-content minmax(0, 1fr) auto; align-items: center;
+    padding-top: calc(var(--pad) - 4px); row-gap: 0;
+  }
+  .review-calls:has(.simulate) > :not(.calls-title, .call-sources) { grid-column: 1 / -1; margin-top: 8px; }
+  .calls-title:has(.simulate) { display: contents; }
+  .calls-title .simulate { grid-area: 1 / 3; padding: 2px 4px; min-height: 24px; margin-bottom: 4px; }
+  /* A verdict can extend over the free space to the left without resizing the switch or moving an address. */
+  .calls-title .simulate:is(.good, .bad) {
+    grid-column: 2 / -1; justify-self: end; padding-inline: 0;
+  }
+  .calls-title:has(.simulate) .segs { grid-area: 2 / 3; align-self: start; }
+  .calls-title:has(.simulate) .seg { flex: 1 0 auto; }
+  .review-calls:has(.simulate) .call-sources { grid-area: 2 / 1 / 3 / 3; flex-wrap: nowrap; }
 }
-/* Use the same two rows for the title and source on the left, and the controls on the right. */
-.review-calls:has(.simulate) {
-  grid-template-columns: max-content minmax(0, 1fr) auto; align-items: center;
-  padding-top: calc(var(--pad) - 4px); row-gap: 0;
-}
-.review-calls:has(.simulate) > :not(.calls-title, .call-sources) { grid-column: 1 / -1; margin-top: 8px; }
-.calls-title:has(.simulate) { display: contents; }
-.calls-title .simulate {
-  grid-area: 1 / 3; gap: 5px; padding: 2px 4px; min-height: 24px; margin-bottom: 4px;
-}
-@media (pointer: coarse) {
+.call-sources > span { flex-shrink: 0; }
+@media (max-width: 680px) and (pointer: coarse) {
   .calls-title .simulate { min-height: 30px; }
 }
-/* A verdict can extend over the free space to the left without resizing the switch or moving an address. */
-.calls-title .simulate:is(.good, .bad) {
-  grid-column: 2 / -1; justify-self: end; padding-inline: 0; border-color: transparent;
-}
-.calls-title .simulate.good { color: var(--good); }
-.calls-title .simulate.bad { color: var(--bad); }
-.calls-title .simulate.bad:hover:enabled { background: var(--negative); }
-.simulate .icon { width: 14px; height: 14px; }
-.calls-title:has(.simulate) .segs { grid-area: 2 / 3; align-self: start; }
-.calls-title:has(.simulate) .seg { flex: 1 0 auto; }
-.calls-title:has(.simulate) .text-btn:not(.simulate) { grid-area: 1 / 2; justify-self: start; }
-.review-calls:has(.simulate) .call-sources { grid-area: 2 / 1 / 3 / 3; flex-wrap: nowrap; }
-.call-sources > span { flex-shrink: 0; }
-@media (pointer: coarse), (max-width: 600px) {
+@media (max-width: 680px) and (pointer: coarse), (max-width: 600px) {
   .review-calls:has(.simulate) { padding-top: calc(var(--pad) - 8px); }
 }
 @media (min-width: 441px) and (max-width: 600px) {
@@ -75,7 +73,6 @@
   .review-calls:has(.simulate) .call-sources { display: contents; }
   .review-calls:has(.simulate) .call-sources > span { grid-area: 2 / 1 / 3 / 3; }
   .review-calls:has(.simulate) .call-sources > div { grid-area: 3 / 1 / 4 / -1; }
-  .calls-title:has(.simulate) .text-btn:not(.simulate) { grid-area: 4 / 1 / 5 / -1; }
 }
 
 /* Only the destinations scroll in a large batch. Keep both choices in reach. */
@@ -134,6 +131,7 @@
 .calls .mono, .calls .fn { font-size: inherit; }
 .calls .on { color: var(--muted); font-size: 12px; }
 .calls .busy { font-family: var(--sans); }
+.call-line > button.ghost:last-child:not(.copy, .icon-btn) { margin-left: -7px; min-height: 28px; padding-block: 3px; color: var(--accent); }
 .call-line:has(.owner-change) { container-type: inline-size; }
 .owner-change { display: grid; grid-template-columns: 175px minmax(0, 1fr) auto; align-items: baseline; gap: 3px 8px; }
 .owner-change .verified { margin: 0; }
@@ -369,45 +367,38 @@ a.count:hover { color: var(--accent); background: var(--active); }
   .sticky:has(> *) ~ :is(.checklist, .review-calls) :is(a, button, input, textarea, tr),
   .sticky:has(> *) ~ .card.review-calls { scroll-margin-top: 195px; }
 }
-.sticky .connect-row .menu { left: auto; right: 0; }
-.sticky strong.grow, .done-msg { font-size: 14px; font-weight: 590; }
 .sticky .execution-row { min-height: 28px; }
-.done-msg { color: var(--good); }
 .current { border: 1px solid var(--selected); border-radius: var(--control); padding: 10px; display: grid; gap: 5px; background: var(--active); }
 .hashes { font-size: 13px; display: flex; gap: 4px 10px; flex-wrap: wrap; min-width: 0; }
 .hashes > .muted { flex: 0 0 110px; }
 .hashes > :not(.muted) { flex: 1 1 470px; }
 .hashes .mono { word-break: break-all; font-size: 12.5px; }
-.signature-panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: 9px; }
-.viewer .signature-panel { gap: 0; }
-.viewer > :is(.notice, .row, textarea), .viewer .signature-panel > .small { margin-bottom: 10px; }
-.workflow, .flow-buttons, .flow-act, .signer-line, .signed-head, .identity { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.workflow, .signer-line { justify-content: space-between; gap: 10px 18px; }
+.workflow { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.viewer > :is(.notice, .row, textarea, .small) { margin-bottom: 10px; }
+.room-notice { flex-wrap: nowrap; }
+.flow-buttons, .flow-act, .signer-line, .signed-head, .identity { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.signer-line { justify-content: space-between; gap: 10px 18px; }
 .flow-stages { display: flex; align-items: center; padding: 0; margin: 0; list-style: none; }
 .flow-stages li { display: flex; align-items: center; gap: 7px; }
 .step-label { font-weight: 590; white-space: nowrap; }
 .flow-stages li:not(.now) .step-label { font-weight: 500; }
 .flow-stages li.todo .step-label { color: var(--muted); }
-.flow-buttons { margin-left: auto; }
 .flow-act { min-height: var(--button); }
 .share-action { white-space: nowrap; }
 /* Reserve the confirmation width so the buttons stay still when copying. */
 .share-action [data-alt]::after { content: attr(data-alt); display: block; height: 0; visibility: hidden; }
-.share-action.good { color: var(--good); border-color: var(--selected); background: var(--active); }
+.share-action.good { color: var(--good); }
+.flow-buttons .share-action.good { border-color: var(--selected); background: var(--active); }
 @media (min-width: 681px) {
-  .flow-stages { flex: 1 1 300px; max-width: 475px; }
-  .flow-stages:has(li:nth-child(2):last-child) { flex-basis: 220px; }
-  .flow-stages li:not(:last-child) { flex: 1 0 auto; }
-  .flow-stages li:not(:last-child)::after { content: ""; flex: 1; height: 1px; margin-inline: 5px 12px; background: var(--edge); }
+  /* A step and its action start at the same edge. */
+  .flow-stages, .flow-buttons { display: grid; grid-template-columns: repeat(var(--steps), minmax(0, 1fr)); gap: 12px; }
+  .flow-act, .flow-buttons .share-action { grid-row: 1; justify-self: start; }
+  .flow-act.second { grid-column: 2; }
+  .flow-buttons .share-action { grid-column: -2; }
+  .flow-stages li:not(:last-child)::after { content: ""; flex: 1; height: 1px; margin-left: 5px; background: var(--edge); }
   .flow-stages li.done::after { background: var(--selected); }
-  .flow-buttons .flow-act > button, .flow-buttons .connect, .share-action { min-width: 128px; }
+  .flow-act > button, .flow-act .connect, .flow-buttons .share-action { min-width: 144px; }
   .flow-buttons .share-action { padding-inline: 9px; }
-  .share-action:only-child { min-width: 182px; }
-  .viewer .title-row { flex: 1; justify-content: flex-start; min-height: 54px; }
-  .viewer h1 { flex: 0 1 auto; }
-  .viewer .verify-toggle { margin-right: 0; }
-  .viewer .flow-buttons { gap: 16px; }
-  .viewer .share-action { min-width: 138px; }
 }
 .tool.on { color: var(--fg); background: var(--chip); }
 .tool.on .icon { transform: rotate(45deg); }
@@ -451,8 +442,6 @@ a.count:hover { color: var(--accent); background: var(--active); }
   .transactions tr:not(.details) > :is(td, th):not(:first-child, :last-child) { padding-inline: 5px; }
   .review-card .transactions:has(.pick-nonce) th:nth-child(4) { width: 16%; }
   .checklist .transactions th:last-child { width: 82px; }
-  .flow-stages li:not(:last-child)::after { margin-inline: 1px 6px; }
-  .workflow { column-gap: 12px; }
   .signer-line { column-gap: 8px; }
   .signed-head { column-gap: 6px; }
 }
@@ -509,7 +498,10 @@ a.count:hover { color: var(--accent); background: var(--active); }
   #batch-verification button { min-height: 40px; }
   .sticky { padding-bottom: var(--pad); }
   .sticky::before { margin-bottom: 7px; }
-  .workflow { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .batch-tools > .method { margin-right: auto; }
+  .batch-tools .share-action { min-height: 44px; margin-left: auto; padding-inline: 0; }
+  .batch-tools > .method ~ .share-action { margin-left: 0; }
+  .workflow { gap: 10px; }
   /* Equal outer tracks centre Sign exactly over the space between the two actions. */
   .flow-stages {
     display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 8px;
@@ -520,12 +512,14 @@ a.count:hover { color: var(--accent); background: var(--active); }
   .flow-stages .step-n { width: 21px; height: 20px; }
   .flow-stages li:first-child::after, .flow-stages li:nth-child(3)::before { content: ""; flex: 1; height: 1px; background: var(--edge); }
   .flow-stages li:first-child.done::after, .flow-stages li:nth-child(3):not(.todo)::before { background: var(--selected); }
-  .flow-buttons { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-left: 0; align-items: start; }
-  .viewer .workflow { gap: 0; }
-  .viewer .flow-buttons { align-items: center; border-top: 1px solid var(--line); padding-block: var(--pad); }
+  .flow-buttons { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+  /* What became of a finished step goes below the action that's left. */
+  .flow-act:not(:has(button)) { order: 1; min-height: 0; text-align: center; }
+  .flow-stages:has(li:nth-child(2):last-child) + .flow-buttons .flow-act:not(:has(button)) { text-align: right; }
   .flow-act { display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; }
   .flow-act > .busy:has(+ button) { order: 1; }
-  .share-action:only-child { grid-column: 1 / -1; }
+  .flow-act:is(:only-child, :not(:has(button))), .share-action:only-child, .flow-act:not(:has(button)) + .share-action { grid-column: 1 / -1; }
+  .room-notice { flex-wrap: wrap; }
   .flow-buttons .flow-act > button, .flow-buttons .wallet > .connect, .flow-buttons .share-action {
     width: 100%; min-height: 44px; font-size: 12.5px; line-height: 1.25; padding: 5px; white-space: normal; letter-spacing: -.03em;
   }
@@ -591,5 +585,5 @@ a.count:hover { color: var(--accent); background: var(--active); }
   .pick-nonce { display: inline-flex; align-items: center; }
 }
 
-.room-choice, .room-status { margin-block: 12px; gap: 12px; flex-wrap: wrap; }
-.room-choice .grow, .room-status .grow { flex-basis: 280px; }
+.room-choice { margin-block: 12px; gap: 12px; flex-wrap: wrap; }
+.room-choice .grow { flex-basis: 280px; }
