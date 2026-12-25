@@ -278,8 +278,6 @@ button:not(.primary):has(.copy-confirm) { color: var(--good); }
 .copy-status { position: fixed; top: 0; }
 .info { background: transparent; border: 0; box-shadow: none; padding: 0; min-height: 24px; display: inline-grid; place-items: center; vertical-align: middle; color: var(--muted); width: 24px; height: 24px; border-radius: 50%; cursor: help; }
 .info .icon { width: 15px; height: 15px; }
-.term { background: transparent; border: 0; box-shadow: none; padding: 0; min-height: 30px; color: var(--muted); font-size: 12.5px; cursor: help; }
-.term:hover, .term:focus-visible { color: var(--fg); }
 .info:hover, .info:focus-visible { background: var(--chip); color: var(--fg); }
 /* Tooltips: one element, placed by app.ts above (or below) whatever [data-tip] is hovered or focused */
 .tip { position: fixed; left: 0; top: 0; z-index: 30; max-width: min(300px, calc(100vw - 16px)); padding: 6px 9px; border-radius: var(--control);

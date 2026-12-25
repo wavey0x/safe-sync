@@ -648,7 +648,10 @@ test.skipIf(!enabled)('approvals on-chain: per-chain counts from each Safe, noth
   // A0 approves on both chains; the second chain holds its block back, so that approval is still on its way.
   const p0 = await chrome.page()
   await p0.go(link)
-  await p0.until(`document.querySelector('.batch-tools .term')?.textContent === 'On-chain' && /public and costs gas/.test(document.querySelector('.batch-tools .term').dataset.tip)`, 'what an approval costs')
+  await p0.until(`document.querySelector('.verify-toggle')?.innerText === 'On-chain'`, 'the signing method')
+  await p0.click('On-chain details')
+  expect(await p0.js("return document.querySelector('#batch-verification').innerText")).toContain('public and costs gas')
+  await p0.click('On-chain details')
   await connect(p0, A0)
   await anvil(TWO, 'evm_setAutomine', [false])
   // Capture the review at the wallet handoff, before the fast sandbox confirms it.

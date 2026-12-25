@@ -850,6 +850,16 @@ ui('Copy link confirms only a completed write, stays in place and never creates 
       box: [r.x, r.y, r.width, r.height] }
   `)
   await resize(p, 1280)
+  // The method and its ⓘ are one button, with the ⓘ under Settings whether or not the method fits beside it.
+  for (const [width, name] of [[1280, 'On-chain'], [681, 'On-chain'], [320, '']] as const) {
+    await resize(p, width)
+    expect(await p.js(`
+      const centre = s => { const r = document.querySelector(s).getBoundingClientRect(); return r.left + r.width / 2 }
+      const b = document.querySelector('.verify-toggle')
+      return [b.innerText.trim(), b.ariaLabel, Math.abs(centre('.verify-toggle svg') - centre('[aria-label="Settings"] svg')) <= 1]
+    `)).toEqual([name, 'On-chain details', true])
+  }
+  await resize(p, 1280)
   const start = await state()
   expect(start).toMatchObject({ label: 'Copy link', hover: false })
   await p.js(`navigator.clipboard.writeText = t => new Promise(resolve => { window.finish = () => { window.__copied = t; resolve() } })

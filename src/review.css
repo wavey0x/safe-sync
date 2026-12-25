@@ -30,7 +30,8 @@
 .batch-head > :first-child:not(.batch-tools) { flex: 1; min-width: 0; }
 .batch-head > .small { min-height: 30px; display: flex; align-items: center; }
 .batch-tools { flex: none; margin-left: auto; min-height: 30px; display: flex; align-items: center; gap: 4px; }
-.batch-tools .term { margin-right: 6px; }
+/* The method names the button that explains it. */
+.verify-toggle { width: auto; gap: 6px; padding-inline: calc((var(--target, 30px) - 17px) / 2); font-size: 12.5px; }
 .disclose { --target: 27px; }
 .verify-toggle, .signed-head > button:last-child { margin-right: calc(10px - var(--target, 30px) / 2); }
 .verify-toggle[aria-expanded=true] { color: var(--accent); background: var(--chip); }
@@ -344,6 +345,7 @@ a.count:hover { color: var(--accent); background: var(--active); }
 .share-action.good { color: var(--good); }
 .flow-buttons .share-action.good { border-color: var(--selected); background: var(--active); }
 @media (min-width: 681px) {
+  .batch-head:has(.verify-toggle span) + #batch-verification .method { display: none; }
   /* A step and its action start at the same edge. */
   .flow-stages, .flow-buttons { display: grid; grid-template-columns: repeat(var(--steps), minmax(0, 230px)); gap: 12px; }
   .flow-act, .flow-buttons .share-action { grid-row: 1; justify-self: start; }
@@ -450,7 +452,7 @@ a.count:hover { color: var(--accent); background: var(--active); }
   .batch-head > .workflow { display: contents; }
   .batch-tools { grid-area: 1 / 2; }
   .flow-buttons { grid-column: 1 / -1; }
-  .batch-tools .term { display: none; }
+  .verify-toggle span { display: none; }
   .batch-tools .copy-face { font-size: 0; gap: 0; }
   .batch-tools .copy-face::before, .batch-tools .wide { display: none; }
   .batch-tools :is(.batch-copy, .share-action) { width: 38px; min-height: 38px; padding: 0; }

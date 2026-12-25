@@ -3914,10 +3914,6 @@ const info = (tip: string, more?: { href: string; text: string }) => html`<butto
   data-tip=${tip} data-tip-href=${more?.href ?? nothing} data-tip-more=${more?.text ?? nothing}
   @click=${(e: Event) => showTip(e.currentTarget as HTMLElement)}>${icon('info')}</button>`
 
-/** A word whose details are in its tooltip. */
-const term = (text: string, tip: string) => html`<button class="term" aria-description=${tip} data-tip=${tip}
-  @click=${(e: Event) => showTip(e.currentTarget as HTMLElement)}>${text}</button>`
-
 type StepAt = 'todo' | 'now' | 'done'
 /** A step's number, a check once it's done. */
 const stepMark = (n: number, state: StepAt) => html`<span class=${`step-n ${state}`} aria-hidden="true">${state === 'done' ? '✓' : n}</span>`
@@ -4240,17 +4236,17 @@ function batchView() {
   const records = S.rows.map(r => signingRecord(r, b, own, compact, shared, role === 'viewer'))
   const progress = progressView(role)
   // Every method has the same tools in the same place. The link moves into the steps while signatures travel in it.
+  const kind = room ? 'Room' : url ? method.status ?? method.label : ''
   const tools = html`<div class="batch-tools">
-    ${room ? term('Room', about) : url ? term(method.status ?? method.label, about) : nothing}
-    ${S.privatePage ? html`<span class="muted" role="img" aria-label="Protected by an access code" data-tip="Protected by an access code">${icon('lock')}</span>` : nothing}
     ${!url ? progress.shares || progress.finished ? nothing : html`${shareButton()}${shareStatus()}`
       : url.length > MAX_MESSAGE
         ? html`<button class="ghost text-btn batch-copy" aria-label="Save as file" data-tip=${LONG_TIP} @click=${() => saveFile(url, S.id)}>${icon('download')}<span class="wide">Save as file</span></button>`
         : html`<button class="ghost text-btn batch-copy" aria-label="Copy link" @click=${() => copyAction('batch')}>${copyLabel('batch', 'Copy link')}</button>`}
     ${url ? html`<button class="ghost icon-btn" aria-label="Refresh" data-tip="Read every Safe again" @click=${refresh}
       ?disabled=${S.signing || S.executing || S.waiting}>${icon('refresh')}</button>` : nothing}
-    <button class="ghost icon-btn verify-toggle" aria-label="Batch details" aria-expanded=${S.showFingerprint} aria-controls="batch-verification"
-      data-tip=${S.showFingerprint ? nothing : 'Batch details'} @click=${toggleDetails}>${icon('info')}</button>
+    ${S.privatePage ? html`<span class="muted" role="img" aria-label="Protected by an access code" data-tip="Protected by an access code">${icon('lock')}</span>` : nothing}
+    <button class="ghost icon-btn verify-toggle" aria-label=${`${kind || 'Batch'} details`} aria-expanded=${S.showFingerprint} aria-controls="batch-verification"
+      data-tip=${kind || S.showFingerprint ? nothing : 'Batch details'} @click=${toggleDetails}>${kind ? html`<span>${kind}</span>` : nothing}${icon('info')}</button>
   </div>`
   return html`
   <section class="card batch sticky" aria-label="Batch progress" @keydown=${escapeDetails}>
