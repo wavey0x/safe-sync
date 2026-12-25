@@ -1,43 +1,31 @@
 # Safe Sync
 
-Paste a Safe address into [Safe Sync](https://safe-sync.wavey.info) to see where it's deployed
-and what differs across chains.
-
-Safe Sync works as a static page. It compresses calldata in your browser and embeds transactions
-and collected signatures in self-contained links. An optional Cloudflare Worker adds signing rooms.
-
-## Features
-
-- Sync owners and signing thresholds across chains, skipping Safes that already match.
-- Sign transactions privately by link, with an optional access code.
-- Add or remove proposers across multiple Safes.
-- Repeat a Transaction Builder batch on multiple chains.
-- Review decoded calls and simulate transactions without connecting a wallet.
-- Track proposals in Safe{Wallet} or approve transactions on-chain.
-
-The [agent guide](https://safe-sync.wavey.info/llms.txt) shows how to prepare unsigned drafts for review.
+[Safe Sync](https://safe-sync.wavey.info) lets a team make a change across one or many Safes,
+check exactly what it does, and collect signatures without publishing it first.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/1-drift-dark.png">
   <img src="docs/1-drift-light.png" width="700" alt="Five chains differ from Ethereum. BNB Chain is missing an owner and Arbitrum requires one fewer signature.">
 </picture>
 
-## Review and sign
+1. **Prepare.** Paste a Safe address to find it on every chain and see what differs. Match owners and
+   thresholds, or run the same calls on each Safe. Safes that already match are skipped.
+2. **Check.** Read the decoded calls and simulate them. No wallet needed.
+3. **Sign.** Choose **Private via URL** and share the batch as a link that each owner signs and passes on.
+   Or create a signing room, where one link collects every signature.
+4. **Execute.** Once enough owners have signed, anyone with the link can execute.
 
-Share one signing link for the batch. Check the chain, Safe, nonce, targets, amounts and calls
-for each transaction. Use trusted RPCs for simulation because they receive the transaction data.
+**Private means until execution.** Nothing goes to the Safe service. Anyone with the link can read the
+batch, though ordinary links can require a separate code. The RPCs you choose see the transaction data.
+Rooms store only encrypted data and close after seven days. Private batches skip the Safe queue, so agree
+on nonces with the other owners. To run one batch after another, give it a later nonce in **Review**.
 
-**Manage owners** defaults to **Safe API** and **Build transaction** defaults to **Private via URL**.
-With **Private via URL**, each owner signs and shares the updated link. This skips
-the Safe service queue, so coordinate nonces with the other owners. Anyone with the link can read
-it unless you require a separate code. Anyone with enough signatures can execute each transaction
-independently when its nonce is current.
+To use the public queue in Safe{Wallet}, choose **Safe API**, the default for **Manage owners**.
+**Approve on-chain** needs neither a link nor the queue to carry signatures, but each owner pays gas.
 
-To collect signatures automatically, choose **Private via URL → Review → Create room**.
-Share one short link for all signers. The browser encrypts the batch and signatures before
-sending them to the relay. Everyone with the link can read the batch and execute at quorum.
-Rooms expire after seven days. **Download backup** in the batch details exports an ordinary, unencrypted copy.
-To use your own build, paste a room link into **Safe address** on localhost.
+Safe Sync can also manage proposers across Safes, and agents can prepare drafts with the
+[agent guide](https://safe-sync.wavey.info/llms.txt). The app is one static page that you can run yourself.
+Only signing rooms need their own server.
 
 ## Develop
 

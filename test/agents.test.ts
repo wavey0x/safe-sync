@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import { encodeFunctionData, erc20Abi, parseAbi, type Address } from 'viem'
 import { buildCalls, linesFromTxBuilder, parseActions, parseDraft, parseDraftPath, parseProposersPath, SAFE_ABI, SENTINEL, signingOf } from '../src/safe'
+import { roomUrl } from '../src/rooms'
 
 const guide = await Bun.file(new URL('../docs/agents.md', import.meta.url)).text()
 const safe: Address = '0x1111111111111111111111111111111111111111'
@@ -54,6 +55,21 @@ test('every text and link example in the guide produces the stated targets and e
     targets: [{ chainId: 1, safe }, { chainId: 8453, safe }],
     changes: { add: [{ delegate: a, label: 'Keeper bot' }], remove: [b] }, errors: [],
   })
+})
+
+test('the guide states the real room address, argument syntax and link encoding', () => {
+  expect(guide).toContain(`\`${roomUrl('')}…\``)
+  const args = '"two words" ["1000000000000000000","2"]'
+  expect(guide).toContain(`\`${args}\``)
+  const line = `${b} value=1 set(string,uint256[]) ${args}`
+  const encodings = new Map([...guide.matchAll(/(?:`(.)`|(spaces)) as `(%\d\w)`/g)].map(m => [m[2] ? ' ' : m[1], m[3]]))
+  expect([...encodings.keys()].sort()).toEqual([...' "#%()/'].sort())
+  const path = [`1:${safe}`, line, 'signing link'].map(l => l.replace(/[ "#%()/]/g, c => encodings.get(c)!)).join('/')
+  const draft = parseDraftPath(`draft/${path}`)
+  expect(draft).toEqual(parseDraft(`1:${safe}\n${line}\nsigning link`))
+  expect(draft.errors).toEqual([])
+  expect(buildCalls(parseActions(draft.lines).actions, safe, state, {}).calls).toEqual([{ to: b, value: 1n,
+    data: encodeFunctionData({ abi: parseAbi(['function set(string,uint256[])']), args: ['two words', [10n ** 18n, 2n]] }) }])
 })
 
 test('new drafts default to private, while fixed batches preserve their original signing method', () => {

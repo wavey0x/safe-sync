@@ -73,7 +73,9 @@ type Draft = PickTarget & {
   excluded: string[] // "chainId:safe" of chains left out
   requested?: Target[] // An imported draft specifies its chains. Never broaden discovery or silently skip a missing Safe.
   source: string
-  nonces: Record<string, NonceChoice> // "chainId:safe" → the queued transaction to replace there; after the queue unless chosen
+  // "chainId:safe" → the queued transaction to replace there, after the queue unless chosen. Without the Safe service it's
+  // the nonce typed in Review, never lower than the Safe's own.
+  nonces: Record<string, NonceChoice | number>
   protect?: boolean // an explicit choice for a private batch, never part of the Safe transaction
   signing: Signing // chosen before Review, so preparing a link or on-chain batch never asks the Safe service what's queued
   methods: Partial<Record<Editor, Signing>> // explicit choices and imports belong to their own action
@@ -120,7 +122,8 @@ const asDraft = (d: Omit<Partial<Draft>, 'safes'> & { safes?: unknown }): Draft 
   else for (const m of ['owners', 'replicate'] as const) if (d.methods[m] !== undefined) methods[m] = signingIn(d.methods[m])
   const safes = typeof d.safes === 'string' ? (d.safes.match(/0x[0-9a-fA-F]{40}/g) ?? []) : Array.isArray(d.safes) ? d.safes.map(String) : []
   const list = <T>(v: unknown): T[] => (Array.isArray(v) ? v : [])
-  // Only choices that name the queued transaction to replace: an older draft's plain 'replace' didn't say which.
+  // Only choices that name the queued transaction to replace: an older draft's plain 'replace' didn't say which, and a
+  // typed nonce was for the batch it was typed for.
   const nonces = Object.fromEntries(Object.entries(d.nonces && typeof d.nonces === 'object' ? d.nonces : {}).filter(([, v]) => typeof v === 'string' && /^0x[0-9a-f]{64}$/i.test(v))) as Draft['nonces']
   const l = d.loaded as Draft['loaded'] | undefined
   const loaded = l && typeof l.source === 'string' && typeof l.lines === 'string' && typeof l.note === 'string' ? { source: l.source, lines: l.lines, note: l.note } : undefined
@@ -924,14 +927,15 @@ async function prepare(rpc: RpcFor) {
 
 /**
  * Builds one Safe's transaction. What's already queued decides its nonce, so nothing queued is replaced unless chosen.
- * A link or on-chain batch doesn't ask the Safe service: it takes the Safe's on-chain nonce, and Review says so.
+ * A link or on-chain batch doesn't ask the Safe service: it takes the Safe's on-chain nonce, or a later one typed in Review.
  */
 async function prepareOne(x: Target, i: number, my: number, actions: Action[], names: Record<string, Address>, rpc: RpcClient) {
   let queue: Queued[] = []
-  const p: Prep = await prepareTarget(x, actions, names, S.d.signing !== 'service' ? undefined : async tx => {
+  const chosen = S.d.nonces[keyOf(x)]
+  const p: Prep = await prepareTarget(x, actions, names, S.d.signing !== 'service' ? async tx => Math.max(tx.nonce, typeof chosen === 'number' ? chosen : 0) : async tx => {
     // A chain without a Safe service has no queue to read: the on-chain nonce it is.
     if (svc.serviceUrl(tx.chainId)) queue = await svc.queued(tx.chainId, tx.safe, tx.nonce).catch(e => { throw new Error(`Couldn't read the queue: ${msg(e)}`) })
-    return pickNonce(tx, queue, S.d.nonces[keyOf(x)] ?? 'after').nonce
+    return pickNonce(tx, queue, typeof chosen === 'string' ? chosen : 'after').nonce
   }, rpc, S.prepared.length === 1 ? warmLinkWorkers : undefined)
   if (my !== run) return
   p.rpc = rpc
@@ -950,12 +954,25 @@ function retryPrepare(i: number) {
 /** Something other than this transaction is queued, so the proposer picks: go after it, or replace one of them. */
 const queuedAhead = (p: Prep) => !!p.tx && !p.error && !p.same && !!p.queue?.length
 
-/** Redoes only this Safe: its nonce, hash and on-chain hash check. The link is made again afterwards. */
-async function chooseNonce(p: Prep, choice: NonceChoice) {
+function chooseNonce(p: Prep, choice: NonceChoice) {
   if (!queuedAhead(p)) return
   if (choice === 'after') delete S.d.nonces[keyOf(p)]; else S.d.nonces[keyOf(p)] = choice
+  void useNonce(p, replacementNonce(p.state!.nonce, p.queue!, choice))
+}
+
+/** Anything but a nonce the Safe can still use puts back the one in use. */
+function typeNonce(p: Prep, field: HTMLInputElement) {
+  const nonce = /^\d+$/.test(field.value.trim()) ? Number(field.value) : NaN
+  const ok = Number.isSafeInteger(nonce) && nonce >= p.state!.nonce
+  field.value = String(ok ? nonce : p.tx!.nonce)
+  if (!ok) return
+  if (nonce === p.state!.nonce) delete S.d.nonces[keyOf(p)]; else S.d.nonces[keyOf(p)] = nonce
+  void useNonce(p, nonce)
+}
+
+/** Redoes only this Safe: its nonce, hash and on-chain hash check. The link is made again afterwards. */
+async function useNonce(p: Prep, nonce: number) {
   saveDraft()
-  const nonce = replacementNonce(p.state!.nonce, p.queue!, choice)
   if (nonce === p.tx!.nonce) return update()
   const tx = { ...p.tx!, nonce }, hash = safeTxHash(tx)
   p.tx = tx; p.hash = hash; p.checking = true; clearLink(); update()
@@ -3456,7 +3473,7 @@ function safeStage() {
     ${welcome ? html`<div class="intro">
       ${networkMap}
       <h1 tabindex="-1">Find your Safe</h1>
-      <p class="muted">Manage owners, proposers and transactions across ${networks().length} chains.</p>
+      <p class="muted">Check and sign changes across ${networks().length} chains, privately or through the Safe queue.</p>
     </div>` : html`<div class="title-row">
       <h1 tabindex="-1">Select Safes</h1>
       <div class="row discovery-tools">
@@ -3531,7 +3548,7 @@ const SIGNING_TEXT: Record<Signing, { label: string; about: string; status?: str
 }
 const how = (m: Signing, encrypted = false) => icon(m === 'service' ? 'cloud' : m === 'onchain' ? 'cube' : encrypted ? 'lock' : 'link')
 const PROTECTED_TIP = 'Share the access code separately from the link. Your RPC sees calldata. Sourcify receives chain IDs and contract addresses only if you choose to look them up.'
-const NONCE_TIP = "Each Safe's on-chain nonce is used. Without the Safe service, what's queued isn't checked: agree on nonces with the other owners."
+const NONCE_TIP = "Each Safe's on-chain nonce is used unless you change it. What's queued in the Safe service isn't checked: agree on nonces with the other owners."
 const PROPOSERS_TIP = 'The Safe API manages proposers. An owner signs each change without sending a transaction.'
 
 /**
@@ -3712,6 +3729,14 @@ const columns = (status?: string, shared = false) => html`<thead><tr>
   ${status ? html`<th scope="col">${status}</th>` : nothing}
   <th scope="col"><span class="sr-only">Actions</span></th>
 </tr></thead>`
+/** Without the Safe service nothing says what's queued, so a batch that must wait for another gets its nonce by hand. */
+function nonceField(p: Prep) {
+  const next = p.state!.nonce, nonce = String(p.tx!.nonce)
+  return html`<label class="pick-nonce typed" data-tip=${p.tx!.nonce > next ? `Nonce ${next} must execute first` : 'Enter a later nonce to run after another transaction'} @click=${(e: Event) => e.stopPropagation()}>
+    <span class="nonce-prefix">nonce </span><input inputmode="numeric" autocomplete="off" size=${nonce.length + 1} aria-label=${`Nonce on ${chainName(p.chainId)}`}
+      .value=${nonce} @change=${(e: any) => typeNonce(p, e.target)}></label>`
+}
+
 const nonceText = (nonce: number) => html`<span class="muted mono nonce" data-tip="The Safe nonce this transaction is signed for"><span class="nonce-prefix">nonce </span>${nonce}</span>`
 
 // A successful simulation is counted in the summary. The table only needs an extra column for exceptions or notes.
@@ -3742,7 +3767,7 @@ function preparationRow(p: Prep, labels: Record<string, string>, shared: boolean
       : k === 'attention' ? mark('warn', p.error ?? 'Needs attention', '!') : mark('load', 'Checking this Safe…')}</td>
     <td>${networkCell(p.chainId, false, shared ? safeLink(p, undefined, S.d.signing === 'service') : undefined)}</td>
     ${shared ? nothing : html`<td class="safe-cell">${safeAddr(p.chainId, p.safe, labels, S.d.signing === 'service')}</td>`}
-    <td class="nonce-cell">${queuedAhead(p) ? nonceSelect(p) : p.tx ? nonceText(p.tx.nonce) : nothing}</td>
+    <td class="nonce-cell">${queuedAhead(p) ? nonceSelect(p) : !p.tx ? nothing : S.d.signing !== 'service' && !p.error ? nonceField(p) : nonceText(p.tx.nonce)}</td>
     ${note === undefined ? nothing : html`<td class="grow-cell small">${note}</td>`}
     <td class="row-actions">${p.tx ? disclose(open, `Details for ${transactionLabel(p.tx, S.prepared, true)}`, toggle) : nothing}</td>
   </tr>
@@ -3801,7 +3826,7 @@ function reviewStage() {
     </table></div>` : nothing}
     ${mode === 'link' && S.link && !S.linkAccess && !checking ? html`
       <div class="row small room-choice">
-        <div class="grow"><b>Collect signatures in one link</b>${info(`Open for seven days. ${ROOM_TIP}`)}</div>
+        <div class="grow"><b>Collect signatures in one link</b>${info('Open for seven days. Anyone with the link can read the batch and execute at quorum.')}</div>
         <button ?disabled=${creatingRoom} @click=${startRoom}>${icon('room')}${creatingRoom ? 'Creating…' : 'Create room'}</button>
       </div>
       ${roomError ? html`<div role="alert" class="errors">Could not create room. ${roomError}</div>` : nothing}
@@ -3948,7 +3973,6 @@ function signaturesOnly(held: number) {
   </button>`
 }
 
-const ROOM_TIP = 'Anyone with the link can read the batch and execute at quorum.'
 const saveBackup = () => saveFile(signedBatchUrl(base() + '#', S.batch!, proofs(S.rows), S.encoded, []), S.id)
 const backupButton = (ghost = false) => html`<button class=${ghost ? 'ghost' : nothing} ?disabled=${!shareReady()} @click=${saveBackup}>${icon('download')}Download backup</button>`
 
@@ -4245,7 +4269,7 @@ function batchView() {
   if (!S.batch) return html`<section class="card">${busyLine('Checking batch…')}</section>`
   const b = S.batch, mode = signingOf(b), method = SIGNING_TEXT[mode]
   const compact = S.rows.length === 1
-  const about = room ? `${ROOM_TIP} Your RPC sees calldata. Expires ${new Date(room.expires).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}.`
+  const about = room ? html`<b>Privacy note:</b> Anyone with this link can read the batch and execute at quorum. Your RPC sees calldata.`
     : S.privatePage ? PROTECTED_TIP : method.signer ?? method.about
   const url = mode === 'link' ? '' : `${base()}#${S.encoded}`
   const title = titleFor(b.txs)
@@ -4282,9 +4306,11 @@ function batchView() {
       <span class="method small">${room ? icon('room') : how(mode, !!S.privatePage)}${room ? 'Room' : method.label}</span>
       <p class="small muted">${about}</p>
       ${mode === 'link' && !room ? html`<p class="small muted">${S.urlReady && S.urlLength > MAX_MESSAGE ? LONG_TIP : SHARE_TIP}</p>` : nothing}
-      <span class="small muted">Batch fingerprint</span>
-      <button class="ghost fingerprint" aria-label=${`Copy full fingerprint for ${S.id}`} data-tip="Copy full fingerprint"
-        @click=${copyClick(batchKey(b))}>${S.id}${icon('copy')}${icon('check')}</button>
+      <div class="kv">
+        ${room ? html`<span>Expires</span><span>${new Date(room.expires).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</span>` : nothing}
+        <span>Batch fingerprint</span><span><button class="ghost fingerprint" aria-label=${`Copy full fingerprint for ${S.id}`} data-tip="Copy full fingerprint"
+          @click=${copyClick(batchKey(b))}>${S.id}${icon('copy')}${icon('check')}</button></span>
+      </div>
       ${mode === 'link' && S.showFingerprint ? html`<div class="batch-actions">
         ${S.privatePage ? accessTools(S.privatePage.access) : signaturesOnly(heldSignatures())}${room ? backupButton(true) : nothing}${publishButton()}
       </div>` : nothing}
