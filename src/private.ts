@@ -43,17 +43,19 @@ export async function readAccess(input: string): Promise<Access> {
 
 // Each encryption, including every update of the same link, gets a fresh 96-bit IV. The batch commitment,
 // protocol version and purpose are authenticated. A local proof cannot be read as a link or vice versa.
-function params(lock: Access, purpose: 'link' | 'proof', iv: Uint8Array<ArrayBuffer>) {
+type Cipher = Pick<Access, 'key' | 'commitment'>
+type Purpose = 'link' | 'proof' | 'room-batch' | 'room-proof'
+function params(lock: Cipher, purpose: Purpose, iv: Uint8Array<ArrayBuffer>) {
   const additionalData = new TextEncoder().encode(`Safe Sync v1/${purpose}/${lock.commitment}`)
   return { name: 'AES-GCM', iv, additionalData, tagLength: TAG * 8 }
 }
-async function seal(lock: Access, purpose: 'link' | 'proof', data: Uint8Array<ArrayBuffer>) {
+async function seal(lock: Cipher, purpose: Purpose, data: Uint8Array<ArrayBuffer>) {
   const iv = crypto.getRandomValues(new Uint8Array(IV))
   const ciphertext = await crypto.subtle.encrypt(params(lock, purpose, iv), lock.key, data)
   return base64url(concatBytes([iv, new Uint8Array(ciphertext)]))
 }
-async function open(lock: Access, purpose: 'link' | 'proof', sealed: string) {
-  const bytes = unbase64url(sealed, purpose === 'link' ? MAX_SEALED : 136)
+async function open(lock: Cipher, purpose: Purpose, sealed: string) {
+  const bytes = unbase64url(sealed, purpose === 'link' ? MAX_SEALED : purpose === 'room-batch' ? MAX_LINK + 38 : 136)
   if (bytes.length <= IV + TAG) throw new Error(failure)
   return new Uint8Array(await crypto.subtle.decrypt(params(lock, purpose, bytes.subarray(0, IV)), lock.key, bytes.subarray(IV)))
 }
@@ -83,14 +85,42 @@ export async function openLink(lock: Access, fragment: string): Promise<{ batch:
 export function proofSlot(lock: Access, row: number, owner: string): string {
   return lock.storage + keccak256(toHex(`proof:${lock.code}:${row}:${owner.toLowerCase()}`))
 }
-export function sealProof(lock: Access, row: number, sig: Hex) {
+export function sealProof(lock: Access | RoomLock, row: number, sig: Hex) {
   const bytes = new Uint8Array(67)
   new DataView(bytes.buffer).setUint16(0, row)
   bytes.set(hexToBytes(sig), 2)
-  return seal(lock, 'proof', bytes)
+  return seal(lock, 'roomId' in lock ? 'room-proof' : 'proof', bytes)
 }
-export async function openProof(lock: Access, value: string): Promise<[number, Hex]> {
-  const bytes = await open(lock, 'proof', value)
+export async function openProof(lock: Access | RoomLock, value: string): Promise<[number, Hex]> {
+  const bytes = await open(lock, 'roomId' in lock ? 'room-proof' : 'proof', value)
   if (bytes.length !== 67) throw new Error('Invalid stored signature')
   return [new DataView(bytes.buffer).getUint16(0), bytesToHex(bytes.subarray(2))]
+}
+
+// The link carries only the random secret. The relay sees the independently derived ID.
+// Bind the immutable batch to its room, then bind each proof to the exact compressed batch.
+export type RoomLock = Cipher & { roomId: string }
+
+export async function roomKeys(secret: string): Promise<RoomLock> {
+  if (!/^[A-Za-z0-9_-]{21}[AQgw]$/.test(secret)) throw new Error('This link is incomplete. Ask for it again.')
+  if (!crypto.subtle) throw new Error('Rooms require HTTPS or localhost.')
+  const input = await crypto.subtle.importKey('raw', unbase64url(secret, 22), 'HKDF', false, ['deriveBits', 'deriveKey'])
+  const params = (label: string) => ({
+    name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(),
+    info: new TextEncoder().encode('Safe Sync room v1/' + label),
+  })
+  const id = new Uint8Array(await crypto.subtle.deriveBits(params('id'), input, 256))
+  const key = await crypto.subtle.deriveKey(params('key'), input, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt'])
+  return { key, roomId: base64url(id), commitment: bytesToHex(id) }
+}
+
+export function sealRoomBatch(keys: RoomLock, encoded: string) {
+  return seal(keys, 'room-batch', unbase64url(encoded, MAX_LINK))
+}
+
+export async function openRoomBatch(keys: RoomLock, sealed: string) {
+  try {
+    const bytes = await open(keys, 'room-batch', sealed)
+    return { batch: base64url(bytes), lock: { ...keys, commitment: keccak256(bytes) } }
+  } catch { throw new Error('Room does not match this link.') }
 }

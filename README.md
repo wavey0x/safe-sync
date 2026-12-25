@@ -3,8 +3,8 @@
 Paste a Safe address into [Safe Sync](https://safe-sync.wavey.info) to see where it's deployed
 and what differs across chains.
 
-Safe Sync requires no backend of its own. It compresses calldata in your browser and embeds
-transactions and collected signatures directly in the URL, making private signing links self-contained.
+Safe Sync works as a static page. It compresses calldata in your browser and embeds transactions
+and collected signatures in self-contained links. An optional Cloudflare Worker adds signing rooms.
 
 ## Features
 
@@ -33,6 +33,12 @@ the Safe service queue, so coordinate nonces with the other owners. Anyone with 
 it unless you require a separate code. Anyone with enough signatures can execute each transaction
 independently when its nonce is current.
 
+To collect signatures automatically, choose **Private via URL → Review → Create room**.
+Share one short link for all signers. The browser encrypts the batch and signatures before
+sending them to the relay. Everyone with the link can read the batch and execute at quorum.
+Rooms expire after seven days. **Save file** exports an ordinary, unencrypted copy.
+To use your own build, paste a room link into **Safe address** on localhost.
+
 ## Develop
 
 Run `bun install` first. The sandbox and integration tests require Anvil.
@@ -44,3 +50,6 @@ Run `bun install` first. The sandbox and integration tests require Anvil.
 
 Vercel serves the committed `dist/` from `main`. Rebuild and commit the output when the app or
 [agent guide](docs/agents.md) changes.
+
+See [Worker setup and tests](worker/README.md) for the optional relay. Only room creation
+and participation contact it.

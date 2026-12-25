@@ -7,7 +7,7 @@ import { deflateRawSync, inflateRawSync } from 'node:zlib'
 import { createWalletClient, encodeFunctionData, getAddress, http, parseAbi, publicActions, toFunctionSelector, type Address, type Hex } from 'viem'
 import { build } from '../scripts/build'
 import { compactBatches } from '../src/compact'
-import { createAccess, openLink, readAccess, sealLink } from '../src/private'
+import { createAccess, openLink, openRoomBatch, readAccess, roomKeys, sealLink, sealProof } from '../src/private'
 import { batchId, batchKey, decodeBatch, encodeBatch, execData, normalizeSig, pack, packMultiSend, parseActions, prepareTarget, readSafe, safeTxHash, short, walletTypedData, type Batch, type Tx } from '../src/safe'
 import { approveData, encodeSigs, fileText, MAX_MESSAGE, readFile, signaturesFor } from '../src/sharing'
 import { startChrome, type Page } from './chrome'
@@ -388,6 +388,111 @@ test.skipIf(!enabled)('a missing draft Safe and a failed preflight both prevent 
   expect(batch.txs.map(t => t.chainId)).toEqual([ONE])
   await leave(p)
 }, 45_000)
+
+test.skipIf(!enabled || !process.env.ROOMS_PORT)('signing room: local app, encrypted retries across reload, verified readback and fresh executor', async () => {
+  const proposer = await chrome.page(), owner = await chrome.page(), executor = await chrome.page()
+  sb.service.requests.length = 0
+  for (const p of [proposer, owner, executor]) {
+    await p.cdp('Emulation.setFocusEmulationEnabled', { enabled: true })
+    // Keep the app and Worker on separate origins. Only replace the relay host in this test.
+    await p.cdp('Page.addScriptToEvaluateOnNewDocument', { source: `
+      const original = window.fetch
+      window.requests = []
+      window.fetch = async (url, init) => {
+        if (!String(url).startsWith('https://safe-sync-rooms.wavey.info/')) return original(url, init)
+        const path = new URL(url).pathname
+        requests.push({ path, body: JSON.parse(init.body) })
+        if (path.endsWith('/add') && window.fail) return new Response('', { status: 503 })
+        if (path.endsWith('/add') && window.drop) return Response.json({})
+        const result = await original('http://127.0.0.1:${process.env.ROOMS_PORT}' + path, init)
+        const body = await result.json()
+        if (path.endsWith('/open') && window.substitute) body.batch = 'A'.repeat(100)
+        if (path.endsWith('/read') && window.junk && body.records?.length) {
+          body.records.splice(1, 0, null, 'A'.repeat(127), 'xxx')
+          window.junk = false
+        }
+        return Response.json(body, { status: result.status })
+      }
+    ` })
+  }
+  await proposer.go(app)
+  await proposer.click('Continue with 3 Safes')
+  await proposer.click('Review 3 Safes')
+  await proposer.confirmRpc('Simulate')
+  await proposer.until(proposer.button('Create room'), 'explicit room creation')
+  await checkNoOverflow(proposer)
+  expect(await proposer.js('return requests')).toEqual([])
+  const encoded = await proposer.js("return document.querySelector('.share-review a').hash.slice(1)")
+  await proposer.click('Create room')
+  await proposer.click('Copy room link')
+  const link = await proposer.copied(), fragment = new URL(link).hash
+  expect(link).toMatch(/^https:\/\/safe-sync\.wavey\.info\/#r\/[A-Za-z0-9_-]{22}$/)
+  const start = await proposer.js("return requests[0].body")
+  expect(Object.keys(start).sort()).toEqual(['batch', 'id'])
+  expect(start.batch).not.toBe(encoded)
+  expect(JSON.stringify(start)).not.toContain(fragment.slice(3))
+  // A link holder can post well-formed ciphertext. Only current Safe owners count.
+  const { lock } = await openRoomBatch(await roomKeys(fragment.slice(3)), start.batch)
+  const tx = (await decodeBatch(encoded)).txs[0]
+  const wrongOwner = await EXECUTOR.sign({ hash: safeTxHash(tx) })
+  const record = await sealProof(lock, 0, wrongOwner)
+  const posted = await fetch('http://127.0.0.1:' + process.env.ROOMS_PORT + '/api/rooms/add', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: start.id, record }),
+  })
+  expect(posted.status).toBe(200)
+  await owner.go(app)
+  await owner.type('[data-address="0"]', link)
+  await counts(owner, ['0/2', '0/2', '0/3'])
+  await owner.until("document.body.innerText.includes('Excluded signatures')", 'non-owner excluded')
+  await owner.js('window.fail = true')
+  await connect(owner, A0)
+  await owner.click('Sign 3')
+  await owner.confirmRpc('Sign')
+  const stored = "Object.keys(localStorage).filter(k => k.startsWith('safesync:room:')).map(k => localStorage[k]).sort()"
+  const sent = "requests.filter(x => x.path.endsWith('/add')).map(x => x.body.record)"
+  await owner.until(`${sent}.length >= 3 && document.body.innerText.includes('3 unconfirmed')`, 'failed uploads')
+  const records: string[] = await owner.js('return ' + stored)
+  expect(records).toHaveLength(3)
+  expect(records.every(r => r.length === 127)).toBe(true)
+  expect(await owner.js('return ' + sent + '.slice(0,3).sort()')).toEqual(records)
+  expect(await owner.js('return JSON.stringify(localStorage)')).not.toContain(fragment.slice(3))
+  await checkNoOverflow(owner)
+  // Even a 200 without a stored record must leave the local outbox intact.
+  await owner.js('window.fail = false; window.drop = true')
+  await owner.click('Retry')
+  await owner.until(`${sent}.length >= 6 && ${owner.button('Retry')}`, 'POSTs acknowledged without readback')
+  expect(await owner.js('return ' + stored)).toEqual(records)
+  expect(await owner.text()).not.toContain('· Shared')
+  await leave(owner)
+  await owner.go(app + fragment)
+  await owner.until("document.querySelector('.room-status')?.innerText.includes('Shared')", 'automatic retry after reopening')
+  expect(await owner.js('return ' + sent + '.sort()')).toEqual(records)
+  expect(await owner.js('return ' + stored)).toEqual([])
+  await proposer.js("window.dispatchEvent(new Event('focus'))")
+  await counts(proposer, ['1/2', '1/2', '1/3'])
+  await connect(proposer, A1)
+  await proposer.click('Sign 3')
+  await proposer.confirmRpc('Sign')
+  await proposer.until("document.body.innerText.includes('You signed 3 of 3') && document.querySelector('.room-status')?.innerText.includes('Shared')", 'all signatures shared')
+  await owner.js("window.dispatchEvent(new Event('focus'))")
+  await counts(owner, ['2/2', '2/2', '2/3'])
+  await executor.cdp('Page.addScriptToEvaluateOnNewDocument', { source: 'window.junk = true' })
+  await executor.go(app + fragment)
+  await counts(executor, ['2/2', '2/2', '2/3'])
+  await executor.click('Copy room link')
+  expect(await executor.copied()).toBe(link)
+  expect(await here(owner)).toBe(app + fragment)
+  expect(await here(proposer)).toBe(app + fragment)
+  await executor.cdp('Page.addScriptToEvaluateOnNewDocument', { source: 'window.substitute = true' })
+  await executor.go(app + fragment)
+  await executor.until("document.body.innerText.includes('Room does not match this link')", 'room authentication')
+  expect(await executor.js("return !!document.querySelector('.checklist')")).toBe(false)
+  await executor.go(app + fragment.slice(0, -1))
+  await executor.until("document.body.innerText.includes('This link is incomplete. Ask for it again.')", 'truncated room link')
+  expect(await executor.js('return requests')).toEqual([])
+  expect(sb.service.requests).toEqual([])
+  await Promise.all([proposer, owner, executor].map(leave))
+}, 90000)
 
 test.skipIf(!enabled)('signatures by link: composed without the service, signed in two browsers, merged in either order, executed by a third', async () => {
   // The proposer chose Private via URL before Review (the draft has it), so preparing asks the service nothing.

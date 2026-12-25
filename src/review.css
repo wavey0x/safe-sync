@@ -590,3 +590,6 @@ a.count:hover { color: var(--accent); background: var(--active); }
   .transactions button.exec, .pick-nonce { min-height: 34px; }
   .pick-nonce { display: inline-flex; align-items: center; }
 }
+
+.room-choice, .room-status { margin-block: 12px; gap: 12px; flex-wrap: wrap; }
+.room-choice .grow, .room-status .grow { flex-basis: 280px; }
