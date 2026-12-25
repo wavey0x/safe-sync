@@ -982,17 +982,20 @@ test.skipIf(!enabled)('a cold three-chain signing link shares identical owner ca
     [...document.querySelectorAll('.owner-values .threshold b')].map(el => el.textContent),
   ]`)).toEqual([[[A1.address, ACCOUNTS[2].address], [A0.address, ACCOUNTS[3].address]], EXECUTOR.address, ['2', '3']])
   for (const width of [320, 375, 390, 600, 681, 768, 920, 1024, 1280]) {
-    await p.cdp('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 1, mobile: false })
+    // A permanent scrollbar takes its width from the page, so the window grows by it.
+    const resize = (to: number) => p.cdp('Emulation.setDeviceMetricsOverride', { width: to, height: 800, deviceScaleFactor: 1, mobile: false })
+    await resize(width)
+    await resize(width + await p.js('return innerWidth - document.documentElement.clientWidth'))
     const layout = await p.js(`
       await document.fonts.ready
       const row = document.querySelector('.owner-change'), fn = row.querySelector('.fn').getBoundingClientRect()
       const [a, b] = [...row.querySelectorAll('.tap')].map(el => el.getBoundingClientRect())
       const v = row.querySelector('.verified').getBoundingClientRect()
-      return { overflow: document.documentElement.scrollWidth > document.body.clientWidth,
+      return { width: document.documentElement.clientWidth, overflow: document.documentElement.scrollWidth > document.body.clientWidth,
         stacked: a.bottom <= b.top, fitting: a.right <= b.left || a.bottom <= b.top,
         clear: fn.right <= a.left || fn.bottom <= a.top, mark: b.right <= v.left || v.bottom <= b.top }
     `)
-    expect({ width, ...layout }).toEqual({ width, overflow: false, stacked: width < 768, fitting: true, clear: true, mark: true })
+    expect(layout).toEqual({ width, overflow: false, stacked: width < 768, fitting: true, clear: true, mark: true })
   }
   await p.click('Verified ABI for swapOwner, call 1')
   expect(await p.js("return document.querySelector('.call-verification .args').innerText")).toContain(A0.address)
