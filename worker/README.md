@@ -44,7 +44,8 @@ stable for the lifetime of outstanding rooms. Vercel continues to serve the comm
   row index and 65 signature bytes. The wire format is unpadded base64url of IV, ciphertext and tag.
 - The four JSON POST endpoints are `create` (id, batch), `open` (id), `add` (id, record)
   and `read` (id, since). No cookies or login. The relay accepts any origin. Keep request
-  bodies out of logs. The batch is write-once. The append-only log holds up to 2,000
+  bodies out of logs. One network (an IPv4 address or IPv6 /64) can create 10 rooms a minute and
+  50 a day. The daily count is stored without the address and cleared after 24 hours. The batch is write-once. The append-only log holds up to 2,000
   distinct 127-character records. Repeating the same ciphertext takes no extra slot.
 - The browser saves outgoing ciphertext before sending, retries on the next visible check
   or reopen, and clears each saved copy only when that exact record comes back. Reopen on

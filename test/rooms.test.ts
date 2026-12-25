@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test'
+import { expect, mock, test } from 'bun:test'
 import { hkdfSync } from 'node:crypto'
 import { base64url, unbase64url } from '../src/safe'
 import { roomUrl } from '../src/rooms'
@@ -36,6 +36,44 @@ test('room, purpose and exact compressed batch bind each fixed-size signature', 
   for (const invalid of [proof, '', sealed.slice(1), (sealed[0] === 'A' ? 'B' : 'A') + sealed.slice(1)]) {
     await expect(openRoomBatch(keys, invalid)).rejects.toThrow('does not match')
   }
+})
+
+test('one network creates 50 rooms a day, counted across its IPv6 /64, and joining stays open', async () => {
+  mock.module('cloudflare:workers', () => ({ DurableObject: class { constructor(readonly ctx: any) {} } }))
+  // @ts-expect-error The Worker is plain JavaScript.
+  const worker = await import('../worker/index.js')
+  let alarms = 0
+  const stored = () => {
+    const data = new Map<string, unknown>()
+    return { kv: { get: (k: string) => data.get(k), put: (k: string, v: unknown) => data.set(k, v) }, setAlarm: async () => { alarms++ }, deleteAll: async () => data.clear() }
+  }
+  const objects = (make: (ctx: any) => any) => {
+    const all = new Map<string, any>()
+    return { all, getByName: (name: string) => all.get(name) ?? all.set(name, make({ storage: stored() })).get(name) }
+  }
+  const allow = { limit: async () => ({ success: true }) }
+  const quotas = objects(ctx => new worker.Quota(ctx, {})), rooms = objects(ctx => new worker.Room(ctx, {}))
+  const env = { CREATE_LIMIT: allow, REQUEST_LIMIT: allow, QUOTA: quotas, ROOMS: rooms }
+  const sealed = await sealRoomBatch(await roomKeys(secret), batch)
+  const newId = () => base64url(crypto.getRandomValues(new Uint8Array(32)))
+  const call = async (action: string, ip: string, id: string) => {
+    const body = JSON.stringify({ id, batch: sealed })
+    return (await worker.default.fetch(new Request('https://relay.test/api/rooms/' + action, {
+      method: 'POST', body, headers: { 'Content-Type': 'application/json', 'Content-Length': String(body.length), 'CF-Connecting-IP': ip },
+    }), env)).status
+  }
+  const kept = newId()
+  expect(await call('create', '2001:db8::1', kept)).toBe(200)
+  for (let i = 1; i < 50; i++) expect(await call('create', '2001:db8::' + (i + 1).toString(16), newId())).toBe(200)
+  expect(alarms).toBe(51) // one for each room, one for the day
+  const refused = newId()
+  expect(await call('create', '2001:db8::ffff', refused)).toBe(403)
+  expect(rooms.all.get(refused)?.ctx.storage.kv.get('batch')).toBeUndefined()
+  expect(await call('open', '2001:db8::1', kept)).toBe(200)
+  for (const ip of ['203.0.113.7', '2001:db8:1:2:3:4:5:6', '2001:db8:1:2::']) expect(await call('create', ip, newId())).toBe(200)
+  expect([...quotas.all.keys()]).toEqual(['2001:db8:0:0', '203.0.113.7', '2001:db8:1:2'])
+  await quotas.all.get('2001:db8:0:0').alarm()
+  expect(await call('create', '2001:db8::1', newId())).toBe(200)
 })
 
 // Use a local Workerd instance to exercise storage, rate limit bindings and RPC serialization.
