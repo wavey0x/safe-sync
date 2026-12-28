@@ -3225,7 +3225,7 @@ test.skipIf(!enabled)('a private batch goes to the Safe API only once confirmed,
   for (const tx of txs) sb.service.txs.delete(safeTxHash(tx))
 }, 60_000)
 
-test.skipIf(!enabled || !process.env.ROOMS_PORT)('a room is published with the signatures it collected, and stops being read', async () => {
+test.skipIf(!enabled || !process.env.ROOMS_PORT)('a room decodes on open, is published with the signatures it collected, and stops being read', async () => {
   const [tx] = await build3([THREE], `${sb.team} getThreshold()`), host = 'https://safe-sync-rooms.wavey.info', relay = `http://127.0.0.1:${process.env.ROOMS_PORT}`
   const real = globalThis.fetch
   globalThis.fetch = ((url: any, init: any) => real(String(url).replace(host, relay), init)) as typeof fetch
@@ -3237,7 +3237,13 @@ test.skipIf(!enabled || !process.env.ROOMS_PORT)('a room is published with the s
     window.setTimeout = (f, ms, ...args) => later(f, ms === 5000 ? 200 : ms, ...args)
     window.fetch = (url, init) => { if (String(url).endsWith('/read')) reads++; return original(String(url).replace('${host}', '${relay}'), init) }` })
   sb.service.requests.length = 0
+  const asked = await fakeSourcify(p, (chainId, address) => address === sb.team ? { status: 404 }
+    : { body: { chainId, address, abi: parseAbi(['function getThreshold() view returns (uint256)']), runtimeMatch: 'exact_match' } })
   await p.go(`${app}#r/${secret}`)
+  // A room asks Sourcify without a click, and tells it nothing about the room.
+  await p.until("document.querySelector('.change .verified')", 'the room decoded on open')
+  expect(await p.js(`return !!${p.button('Decode with Sourcify')}`)).toBe(false)
+  expectPrivate(asked, [secret, tx.data])
   await connect(p, A0)
   await p.click('Sign transaction')
   await p.confirmRpc('Sign')

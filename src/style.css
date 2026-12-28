@@ -39,7 +39,6 @@
   --tip-bg: #1a2828;
   --tip-fg: #fff;
   --tip-line: transparent;
-  --function: #325399;
   --plot: #c8d1dd;
   --input: #fafbfd;
   --sans: Geist, system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -76,7 +75,6 @@
   --tip-bg: #262c36;
   --tip-fg: #f7faf9;
   --tip-line: #424e60;
-  --function: #a7bffc;
   --plot: #313946;
   --input: #0f1319;
 }

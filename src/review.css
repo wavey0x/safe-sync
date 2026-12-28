@@ -139,7 +139,7 @@
   .owner-swap > .muted { grid-row: 2; }
 }
 .calls button.ghost:not(.copy), .actions-detail button.ghost:not(.copy) { font: 520 12px var(--mono); padding: 3px 6px; min-height: 25px; color: var(--accent); }
-.fn { font: 600 13px/1.55 var(--mono); color: var(--function); }
+.fn { font: 600 13px/1.55 var(--mono); color: var(--fg); }
 .verified { display: inline; color: var(--good); font-weight: 700; margin-left: 6px; cursor: help; }
 button.verified {
   display: inline-flex; vertical-align: baseline; gap: 2px; min-width: 28px; min-height: 24px; padding: 0 3px;

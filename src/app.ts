@@ -2460,8 +2460,8 @@ const SELECTOR_TIP = "Not decoded: no verified ABI explains these exact bytes. C
 
 // ---- verified contracts (Sourcify)
 
-// Access-code batches and rooms keep Sourcify lookups opt-in after Review.
-const lookupAllowed = () => S.allowLookup || (S.mode === 'batch' ? !room && !S.privatePage : S.d.signing !== 'link')
+// Access-code batches keep Sourcify lookups opt-in after Review. A room decodes on open, as an ordinary link does.
+const lookupAllowed = () => S.allowLookup || (S.mode === 'batch' ? !S.privatePage : S.d.signing !== 'link')
 verified.events.active = () => lookupAllowed() && (S.mode === 'batch' ? onPage() : S.mode === 'compose' && S.stage === 3)
 // A transaction's payload is fixed once it reaches Review. A nonce change creates a new tx.
 // Wallet, signature and network progress mustn't unpack every MultiSend and re-decode every ABI.
@@ -3540,7 +3540,7 @@ const SIGNING_TEXT: Record<Signing, { label: string; about: string; status?: str
   service: { label: 'Safe API',
     about: 'Sign without gas. Proposals and signatures go to the Safe Transaction Service and can be viewed by others in Safe{Wallet}.' },
   link: { label: 'Private via URL',
-    about: 'Nothing goes to the Safe service. Anyone with the link can read it unless you require a code in Review. Your RPC sees calldata. Ordinary links look up contract addresses on Sourcify.',
+    about: 'Nothing goes to the Safe service. Anyone with the link can read it unless you require a code in Review. Your RPC sees calldata. Ordinary links and rooms look up contract addresses on Sourcify.',
     signer: 'The link carries signatures. Anyone with enough signatures can execute. Your RPC sees calldata. Sourcify receives chain IDs and contract addresses.' },
   onchain: { label: 'Approve on-chain', status: 'On-chain',
     about: "Each signer sends an approveHash transaction to each Safe and pays its gas. Approvals are public and stay on-chain, so anyone can count them. Nothing goes to the Safe service.",
@@ -4269,7 +4269,7 @@ function batchView() {
   if (!S.batch) return html`<section class="card">${busyLine('Checking batch…')}</section>`
   const b = S.batch, mode = signingOf(b), method = SIGNING_TEXT[mode]
   const compact = S.rows.length === 1
-  const about = room ? html`<b>Privacy note:</b> Anyone with this link can read the batch and execute at quorum. Your RPC sees calldata.`
+  const about = room ? html`<b>Privacy note:</b> Anyone with this link can read the batch and execute at quorum. Your RPC sees calldata. Sourcify sees contract addresses.`
     : S.privatePage ? PROTECTED_TIP : method.signer ?? method.about
   const url = mode === 'link' ? '' : `${base()}#${S.encoded}`
   const title = titleFor(b.txs)
