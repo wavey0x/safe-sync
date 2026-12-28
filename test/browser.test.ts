@@ -3188,10 +3188,10 @@ test.skipIf(!enabled)('a private batch goes to the Safe API only once confirmed,
   sb.service.requests.length = 0
   await p.go(`${app}#${await encodeBatch(batch)}.${held}`)
   await counts(p, ['1/2', '0/3'])
-  // One of the two has no owner's signature yet, which is all the Safe API needs to list it.
+  // Publishing doesn't wait for the one that nobody has signed: the Safe API lists it once someone signs or proposes there.
   await p.click('Batch details')
   const button = `[...document.querySelectorAll('#batch-verification button')].find(b => b.textContent.trim() === 'Publish to Safe API')`
-  expect(await p.js(`const b = ${button}; return [b.disabled, b.dataset.tip]`)).toEqual([true, "Each transaction needs an owner's signature first"])
+  expect(await p.js(`const b = ${button}; return [b.disabled, b.dataset.tip ?? null]`)).toEqual([false, null])
   await connect(p, A0)
   await p.click('Sign 2')
   await p.confirmRpc('Sign')
@@ -3243,6 +3243,39 @@ test.skipIf(!enabled)('a private batch goes to the Safe API only once confirmed,
   expect(await here(p)).toBe(link)
   await Promise.all([p, other].map(leave))
   for (const tx of txs) sb.service.txs.delete(safeTxHash(tx))
+}, 60_000)
+
+test.skipIf(!enabled)('a proposer publishes a private batch that nobody has signed, and proposes it on the Safe API', async () => {
+  const [tx] = await build3([TWO], `${sb.team} getThreshold()`), hash = safeTxHash(tx)
+  const p = await chrome.page()
+  sb.service.delegates.push({ chainId: TWO, safe: sb.team, delegate: EXECUTOR.address, delegator: A0.address, label: '', expiryDate: null })
+  try {
+    sb.service.requests.length = 0
+    await p.go(`${app}#${await encodeBatch({ title: '', created: Date.now(), txs: [tx], labels: {}, src: null, signing: 'link' })}`)
+    await connect(p, EXECUTOR)
+    await p.until("document.querySelector('.batch-head > [role=status]')?.innerText === 'Not an owner'", 'a wallet that is no owner')
+    // A private batch asks the Safe API nothing, so it can't know this wallet may propose. Publishing needs no signature.
+    await openPublish(p, 'Batch details')
+    expect(await p.js("return document.querySelector('dialog.rpc-consent p').innerText")).toStartWith("Signing or proposing there can't be undone.")
+    expect(sb.service.requests).toEqual([])
+    await p.click('Publish')
+    // Publishing alone lists nothing. The Safe API's page finds that the wallet may propose, and that is the next step.
+    await p.until(p.button('Propose transaction'), 'the Propose step')
+    expect(await p.js("return [document.querySelector('.verify-toggle').innerText, document.querySelector('.signature-counts').innerText]")).toEqual(['Safe API', '0 of 2 signed'])
+    expect(listed(tx)).toBeUndefined()
+    await p.click('Propose transaction')
+    await p.confirmRpc('Propose')
+    for (let i = 0; !sb.service.txs.has(hash); i++) { if (i > 100) throw new Error('Not proposed'); await Bun.sleep(100) }
+    // Listed with no signature at all, in the name of the owner who made this wallet a proposer.
+    const t = sb.service.txs.get(hash)!
+    expect([t.confirmations, t.proposedByDelegate, t.proposer]).toEqual([[], EXECUTOR.address, A0.address])
+    await p.until("document.querySelector('.flow-stages li:nth-child(2).done')?.innerText.includes('Proposed')", 'the Proposed step')
+    expect(await p.js("return document.querySelector('.signature-counts').innerText")).toBe('0 of 2 signed')
+    await leave(p)
+  } finally {
+    sb.service.delegates.pop()
+    sb.service.txs.delete(hash)
+  }
 }, 60_000)
 
 test.skipIf(!enabled)("a Safe API batch on one Safe links it in Safe{Wallet} from its details", async () => {

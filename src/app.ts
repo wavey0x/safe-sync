@@ -4011,12 +4011,14 @@ function signaturesOnly(held: number) {
 const saveBackup = () => saveFile(signedBatchUrl(base() + '#', S.batch!, proofs(S.rows), S.encoded, []), S.id)
 const backupButton = () => html`<button ?disabled=${!shareReady()} @click=${saveBackup}>${icon('download')}Download backup</button>`
 
-/** What publishing would send, and why it can't yet. One owner's signature is all the Safe API needs to list a transaction. */
+/**
+ * What publishing would move to the Safe API, and why it can't yet. It doesn't wait for a signature: the Safe API lists a
+ * transaction once an owner signs it or a proposer proposes it, and who may propose is only asked on its own page.
+ */
 function publishable() {
   const rows = S.rows.filter(needsWork), off = rows.find(r => !svc.serviceUrl(r.tx.chainId))
   const why = off ? `${chainName(off.tx.chainId)} has no Safe API`
-    : S.rows.some(r => !r.fatal && r.chainNonce === undefined) ? 'Every Safe must be read first'
-    : rows.some(r => !validSigs(r).length) ? `${rows.length > 1 ? 'Each transaction needs' : 'Needs'} an owner's signature first` : undefined
+    : S.rows.some(r => !r.fatal && r.chainNonce === undefined) ? 'Every Safe must be read first' : undefined
   return { rows, why, ready: rows.length > 0 && !why && onPage() && !S.signing && !S.executing && !S.merging }
 }
 function publishButton() {
@@ -4535,9 +4537,11 @@ function publishDialog(prompt: PublishConsent) {
     document.querySelector<HTMLDialogElement>('.rpc-consent')?.close()
     void publish()
   }
+  // With no signature to upload, nothing is listed until the Safe API's page signs or proposes.
+  const held = publishable().rows.some(r => validSigs(r).length)
   return html`<dialog class="rpc-consent" aria-labelledby="publish-title" aria-describedby="publish-note" @cancel=${cancelConsent}>
     <h2 id="publish-title">Publish ${prompt.count > 1 ? `${prompt.count} transactions ` : ''}to Safe API?</h2>
-    <p id="publish-note" class="warn"><strong>This can't be undone.</strong> Anyone can then read this batch, and execute it once enough owners sign.</p>
+    <p id="publish-note" class="warn"><strong>${held ? 'This' : 'Signing or proposing there'} can't be undone.</strong> Anyone can then read this batch, and execute it once enough owners sign.</p>
     <div class="row">
       <button class="ghost" autofocus @click=${cancelConsent}>Cancel</button>
       <button class="bad-btn" ?disabled=${!publishable().ready} @click=${confirm}>${icon('cloud')}Publish</button>
