@@ -428,7 +428,9 @@ test.skipIf(!enabled || !process.env.ROOMS_PORT)('signing room: local app, encry
   const link = await proposer.copied(), fragment = new URL(link).hash
   expect(link).toMatch(/^https:\/\/safe-sync\.wavey\.info\/#r\/[A-Za-z0-9_-]{22}$/)
   await proposer.click('Room details')
-  expect(await proposer.js("return document.querySelector('#batch-verification p').innerText")).toStartWith('Privacy note: Anyone with this link')
+  // The privacy note is the chip's tooltip, not a paragraph in its details.
+  expect(await proposer.js("const t = document.querySelector('.verify-toggle'); return [t.dataset.tip, !!document.querySelector('#batch-verification p')]"))
+    .toEqual(['Anyone with this link can read the batch and execute at quorum. Your RPC sees calldata. Sourcify sees contract addresses.', false])
   expect(await proposer.js("return [...document.querySelectorAll('#batch-verification .kv > :nth-child(odd)')].map(e => e.innerText)")).toEqual(['Expires', 'Batch fingerprint'])
   await checkNoOverflow(proposer)
   await proposer.click('Room details')
@@ -3183,6 +3185,8 @@ test.skipIf(!enabled)('a private batch goes to the Safe API only once confirmed,
   await p.click('Sign 2')
   await p.confirmRpc('Sign')
   await counts(p, ['2/2', '1/3'])
+  // Signing closed the details it started under.
+  expect(await p.js("return document.querySelector('#batch-verification').hidden")).toBe(true)
   const link = await here(p)
 
   // Cancel has the focus, so neither Enter nor Escape publishes. Nothing has been sent by then.

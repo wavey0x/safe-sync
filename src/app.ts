@@ -2071,6 +2071,8 @@ const rejected = (e: any) => e?.code === 4001 || e?.cause?.code === 4001 || /rej
 
 // Each run gets an id; Pause bumps it, so an older run that wakes up after a pending request stops.
 let session = 0
+// While the wallet asks, the card shows the request alone.
+const closeDetails = () => { S.showFingerprint = S.showCode = false }
 function stop(notice = '') { session++; S.signing = S.executing = false; S.execQueue.clear(); S.notice = notice; update() }
 /** A run that stopped between its checks and the wallet: nothing more is asked. */
 class Stopped extends Error { constructor() { super('Stopped') } }
@@ -2108,7 +2110,8 @@ function requestSign() {
 
 async function signAll(rows: Row[], rpc: RpcFor) {
   const { my, account, running } = startRun(), stopped = () => !running()
-  S.signing = true; S.notice = ''; S.mergeNote = ''; S.mergeError = false; S.mergeAdded = 0; update() // what the last paste said is about the last paste
+  S.signing = true; S.notice = ''; S.mergeNote = ''; S.mergeError = false; S.mergeAdded = 0 // what the last paste said is about the last paste
+  closeDetails(); update()
   // An owner signs; a proposer signs only to propose what nobody has proposed yet.
   const todo = (r: Row) => canSign(r) || canPropose(r)
   for (const r of rows) {
@@ -2172,7 +2175,7 @@ async function signAll(rows: Row[], rpc: RpcFor) {
  */
 async function approveAll(rows: Row[], rpc: RpcFor) {
   const { my, account, running } = startRun(), stopped = () => !running(), owner = account.toLowerCase()
-  S.signing = true; S.notice = ''; update()
+  S.signing = true; S.notice = ''; closeDetails(); update()
   for (const r of rows) {
     if (stopped()) break
     if (loadingRow(r)) { S.current = r; r.phase = 'waiting for this Safe to load'; update() }
@@ -3547,6 +3550,7 @@ const SIGNING_TEXT: Record<Signing, { label: string; about: string; status?: str
     signer: 'Each approval is public and costs gas. Safe Sync reads approvals directly from the Safe.' },
 }
 const how = (m: Signing, encrypted = false) => icon(m === 'service' ? 'cloud' : m === 'onchain' ? 'cube' : encrypted ? 'lock' : 'link')
+const ROOM_TIP = 'Anyone with this link can read the batch and execute at quorum. Your RPC sees calldata. Sourcify sees contract addresses.'
 const PROTECTED_TIP = 'Share the access code separately from the link. Your RPC sees calldata. Sourcify receives chain IDs and contract addresses only if you choose to look them up.'
 const NONCE_TIP = "Each Safe's on-chain nonce is used unless you change it. What's queued in the Safe service isn't checked: agree on nonces with the other owners."
 const PROPOSERS_TIP = 'The Safe API manages proposers. An owner signs each change without sending a transaction.'
@@ -3974,7 +3978,7 @@ function signaturesOnly(held: number) {
 }
 
 const saveBackup = () => saveFile(signedBatchUrl(base() + '#', S.batch!, proofs(S.rows), S.encoded, []), S.id)
-const backupButton = (ghost = false) => html`<button class=${ghost ? 'ghost' : nothing} ?disabled=${!shareReady()} @click=${saveBackup}>${icon('download')}Download backup</button>`
+const backupButton = () => html`<button ?disabled=${!shareReady()} @click=${saveBackup}>${icon('download')}Download backup</button>`
 
 /** What publishing would send, and why it can't yet. One owner's signature is all the Safe API needs to list a transaction. */
 function publishable() {
@@ -4269,8 +4273,7 @@ function batchView() {
   if (!S.batch) return html`<section class="card">${busyLine('Checking batch…')}</section>`
   const b = S.batch, mode = signingOf(b), method = SIGNING_TEXT[mode]
   const compact = S.rows.length === 1
-  const about = room ? html`<b>Privacy note:</b> Anyone with this link can read the batch and execute at quorum. Your RPC sees calldata. Sourcify sees contract addresses.`
-    : S.privatePage ? PROTECTED_TIP : method.signer ?? method.about
+  const about = S.privatePage ? PROTECTED_TIP : method.signer ?? method.about
   const url = mode === 'link' ? '' : `${base()}#${S.encoded}`
   const title = titleFor(b.txs)
   const toggleDetails = () => { S.showFingerprint = !S.showFingerprint; S.showCode = false; update() }
@@ -4296,7 +4299,7 @@ function batchView() {
       ?disabled=${S.signing || S.executing || S.waiting}>${icon('refresh')}</button>` : nothing}
     ${S.privatePage ? html`<span class="muted" role="img" aria-label="Protected by an access code" data-tip="Protected by an access code">${icon('lock')}</span>` : nothing}
     <button class="ghost icon-btn verify-toggle" aria-label=${`${kind || 'Batch'} details`} aria-expanded=${S.showFingerprint} aria-controls="batch-verification"
-      data-tip=${kind || S.showFingerprint ? nothing : 'Batch details'} @click=${toggleDetails}>${kind ? html`<span>${kind}</span>` : nothing}${icon('info')}</button>
+      aria-description=${room ? ROOM_TIP : nothing} data-tip=${room ? ROOM_TIP : kind || S.showFingerprint ? nothing : 'Batch details'} @click=${toggleDetails}>${kind ? html`<span>${kind}</span>` : nothing}${icon('info')}</button>
   </div>`
   return html`
   <section class="card batch sticky" aria-label="Batch progress" @keydown=${escapeDetails}>
@@ -4304,7 +4307,7 @@ function batchView() {
     <div class="batch-head">${progress.bar}${tools}</div>
     <div id="batch-verification" ?hidden=${!S.showFingerprint}>
       <span class="method small">${room ? icon('room') : how(mode, !!S.privatePage)}${room ? 'Room' : method.label}</span>
-      <p class="small muted">${about}</p>
+      ${room ? nothing : html`<p class="small muted">${about}</p>`}
       ${mode === 'link' && !room ? html`<p class="small muted">${S.urlReady && S.urlLength > MAX_MESSAGE ? LONG_TIP : SHARE_TIP}</p>` : nothing}
       <div class="kv">
         ${room ? html`<span>Expires</span><span>${new Date(room.expires).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</span>` : nothing}
@@ -4312,7 +4315,7 @@ function batchView() {
           @click=${copyClick(batchKey(b))}>${S.id}${icon('copy')}${icon('check')}</button></span>
       </div>
       ${mode === 'link' && S.showFingerprint ? html`<div class="batch-actions">
-        ${S.privatePage ? accessTools(S.privatePage.access) : signaturesOnly(heldSignatures())}${room ? backupButton(true) : nothing}${publishButton()}
+        ${S.privatePage ? accessTools(S.privatePage.access) : signaturesOnly(heldSignatures())}${publishButton()}
       </div>` : nothing}
     </div>
     ${manualLink('batch', url)}
