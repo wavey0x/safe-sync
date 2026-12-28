@@ -1263,18 +1263,26 @@ async function readSigningLink(fragment: string, access?: Access) {
 }
 
 /** One-click batches open directly. Encrypted batches must authenticate before any transaction leaves this tab.
- * The creator still has the code for the exact link built here. A different link never inherits that unlock. */
-async function openBatch(fragment: string, from: 'link' | 'file' = 'link', credential?: string) {
+ * The creator still has the code for the exact link built here. A different link never inherits that unlock.
+ * `kept`: the rows on the page, when it opens the same transactions another way (publishing). The page then changes
+ * once, when the batch is ready, and keeps what it has decoded and read. */
+async function openBatch(fragment: string, from: 'link' | 'file' = 'link', credential?: string, kept?: Row[]) {
   S.consent = null
-  leaveRoom()
-  const my = ++opened, url = location.href, current = () => my === opened && location.href === url
-  stop()
-  const previous = document.querySelector<HTMLInputElement>('#batch-credential')
-  if (previous) previous.value = ''
-  S.mode = 'batch'; S.batch = null; S.rows = []; S.pending = null; S.privatePage = undefined; S.rejectedProofs = false
-  S.errors = []; S.loadError = ''; S.encoded = ''; S.alternates = []; S.id = ''; S.current = null; S.urlReady = false
-  S.pasted = ''; S.manualCopy = ''; S.allowLookup = S.showCode = false
-  S.showFingerprint = S.showSigners = false; S.menu = false
+  // A kept page stays the open one, lookups and all, until its replacement is ready.
+  let my = kept ? opened : ++opened
+  const url = location.href, current = () => my === opened && location.href === url
+  const before = S.batch, details = !!kept && S.showFingerprint
+  const clear = () => {
+    leaveRoom()
+    stop()
+    const previous = document.querySelector<HTMLInputElement>('#batch-credential')
+    if (previous) previous.value = ''
+    S.mode = 'batch'; S.batch = null; S.rows = []; S.pending = null; S.privatePage = undefined; S.rejectedProofs = false
+    S.errors = []; S.loadError = ''; S.encoded = ''; S.alternates = []; S.id = ''; S.current = null; S.urlReady = false
+    S.pasted = ''; S.manualCopy = ''; S.allowLookup = S.showCode = false
+    S.showFingerprint = S.showSigners = false; S.menu = false
+  }
+  if (!kept) clear()
   const own = from === 'link' && S.link === `${base()}#${fragment}`
   const encrypted = fragment.startsWith(PRIVATE)
   const prompt = (error?: string) => {
@@ -1287,26 +1295,39 @@ async function openBatch(fragment: string, from: 'link' | 'file' = 'link', crede
     const access = encrypted ? own && S.linkAccess ? S.linkAccess : await readAccess(credential ?? '') : undefined
     const proposal = fragment.startsWith(ROOM) ? await openRoom(fragment.slice(ROOM.length)) : undefined
     if (!current()) return
-    const { given, signed, decoded, legacy, batch, mode } = await readSigningLink(proposal?.batch ?? fragment, access)
+    const { given, signed, decoded, legacy, batch: read, mode } = await readSigningLink(proposal?.batch ?? fragment, access)
     if (proposal && (mode !== 'link' || signed !== undefined)) throw new Error('Invalid room batch')
-    if (own && batchKey(batch) !== S.linkFingerprint) throw new Error('This link no longer matches your review')
+    if (own && batchKey(read) !== S.linkFingerprint) throw new Error('This link no longer matches your review')
     if (!current()) return
     // Access codes bind the original bytes. Our own link was already optimized at Review.
     // For other links, always strip sender-supplied presentation and draft data before sharing.
     const hasExtras = legacy || decoded.title || decoded.src !== null || Object.keys(decoded.labels).length
     const { encoded, alternates } = access || proposal || own ? { encoded: given, alternates: own && !access ? S.linkAlternates : [] }
-      : await encodeReviewedBatch(batch, hasExtras ? undefined : given, MAX_MESSAGE)
+      : await encodeReviewedBatch(read, hasExtras ? undefined : given, MAX_MESSAGE)
     if (!current()) return
     const saved = await proposal?.session.restore()
     if (!current()) return
+    // Nothing awaits from here to the new rows, so a kept page is never drawn empty.
+    if (kept) { my = ++opened; clear(); S.showFingerprint = details }
+    const hashes = read.txs.map(safeTxHash), was = (i: number) => kept?.[i]?.hash === hashes[i] ? kept[i] : undefined
+    // The same transaction objects and colors keep the review as it is drawn. Both batches stay frozen.
+    const txs = Object.freeze(read.txs.map((tx, i) => was(i)?.tx ?? tx)) as Tx[]
+    const batch = kept ? Object.freeze({ ...read, txs }) : read
+    const colors = kept && before ? palettes.get(before) : undefined
+    if (colors) palettes.set(batch, colors)
     room = proposal?.session
     if (access) S.privatePage = { access, fragment, sigs: signed, revision: 0 }
     activeFile = from !== 'file' && !location.hash && typeof history.state?.file === 'string' ? history.state.file : undefined
     S.batch = batch; S.encoded = encoded; S.alternates = alternates; S.id = batchId(batch); S.mode = 'batch'; S.loadError = ''; S.notice = ''
-    S.bar = 'ok'; S.urlReady = false; S.mergeNote = ''; S.mergeError = false; S.mergeAdded = 0; S.pasted = ''; S.adding = false; S.toSend = !room && store.get(unsentKey(), false); S.manualCopy = S.copied = ''; S.toggledCalls.clear(); shown = my; lastRead = Date.now()
-    verified.beginReview()
+    S.bar = 'ok'; S.urlReady = false; S.mergeNote = ''; S.mergeError = false; S.mergeAdded = 0; S.pasted = ''; S.adding = false; S.toSend = !room && store.get(unsentKey(), false); S.manualCopy = S.copied = ''; shown = my; lastRead = Date.now()
+    // A kept page is the same review going on: its proxies are not resolved again.
+    if (!kept) { S.toggledCalls.clear(); verified.beginReview() }
     S.rows = batch.txs.map((tx, index) => {
-      const hash = safeTxHash(tx), r: Row = { tx, hash, mode, sigs: {}, svc: 'loading', proposed: false, readAt: 0, others: [] }
+      const hash = hashes[index], r: Row = { tx, hash, mode, sigs: {}, svc: 'loading', proposed: false, readAt: 0, others: [] }
+      // What was read and signed stays in view while the Safe is read again. Signatures were verified when they came in.
+      const k = was(index)
+      if (k) Object.assign(r, { owners: k.owners, threshold: k.threshold, chainNonce: k.chainNonce, last: k.last, preview: k.preview, open: k.open,
+        sigs: Object.fromEntries(Object.entries(k.sigs).map(([owner, x]) => [owner, { owner: x.owner, sig: x.sig, posted: false }])) })
       if (room) r.room = { session: room, index }
       if (access) r.privateRow = { access, index, saved: new Map() }
       if (mode === 'onchain') r.approving = sentApprovals(hash)
@@ -1321,6 +1342,8 @@ async function openBatch(fragment: string, from: 'link' | 'file' = 'link', crede
       }
     }
     shownUrl = location.href
+    // The button that published is gone: focus goes to the control of the details it was in.
+    if (kept) focusAfterRender('.verify-toggle')
     if (mode !== 'link') reconnect()
     S.rows.forEach(r => (r.loaded = loadRow(r)))
     if (room) {
@@ -1339,6 +1362,7 @@ async function openBatch(fragment: string, from: 'link' | 'file' = 'link', crede
   } catch (e) {
     if (my !== opened) return
     if (encrypted && !own) return prompt(msg(e))
+    if (kept) { my = ++opened; clear() }
     S.batch = null; S.rows = []; S.loadError = fragment.startsWith(ROOM) ? msg(e) : `This ${from === 'file' ? 'file' : 'link'} is not a valid batch: ${msg(e)}`; S.mode = 'batch'
   }
   update()
@@ -2433,6 +2457,13 @@ const safeLink = (tx: { chainId: number; safe: string }, hash?: string, app = tr
   const c = chainOf(tx.chainId), s = app ? c?.service : undefined
   if (s) return `${s.app}/${hash ? `transactions/tx?safe=${s.prefix}:${tx.safe}&id=multisig_${tx.safe}_${hash}` : `transactions/queue?safe=${s.prefix}:${tx.safe}`}`
   return c?.explorer ? `${c.explorer}/address/${tx.safe}` : undefined
+}
+/** A Safe API batch on one Safe, in Safe{Wallet}: its transaction once listed there, else the Safe's queue. Each row links its own. */
+function walletLink() {
+  const [r] = S.rows, { chainId, safe } = r.tx
+  if (!chainOf(chainId)?.service || S.rows.some(x => x.tx.chainId !== chainId || !eq(x.tx.safe, safe))) return nothing
+  return html`<a class="button ghost" href=${safeLink(r.tx, S.rows.length === 1 && r.proposed ? r.hash : undefined)!} target="_blank" rel="noopener">
+    ${icon('external')}Open in Safe{Wallet}</a>`
 }
 /** A Safe's address in a list: opens its Safe{Wallet} transaction queue (or the explorer), with a copy button. */
 function safeAddr(chainId: number, safe: string, labels: Record<string, string>, app = true) {
@@ -4000,7 +4031,7 @@ async function publish() {
   if (S.rows !== rows || !onPage()) return
   for (const r of rows) published.set(r.hash, { ...r.sigs })
   toSend(false)
-  await openBatch(encoded, 'file')
+  await openBatch(encoded, 'file', undefined, rows)
 }
 
 /** A room shares by itself. It only takes space on the page when a signature might not reach the others. */
@@ -4314,9 +4345,9 @@ function batchView() {
         <span>Batch fingerprint</span><span><button class="ghost fingerprint" aria-label=${`Copy full fingerprint for ${S.id}`} data-tip="Copy full fingerprint"
           @click=${copyClick(batchKey(b))}>${S.id}${icon('copy')}${icon('check')}</button></span>
       </div>
-      ${mode === 'link' && S.showFingerprint ? html`<div class="batch-actions">
+      ${!S.showFingerprint ? nothing : mode === 'link' ? html`<div class="batch-actions">
         ${S.privatePage ? accessTools(S.privatePage.access) : signaturesOnly(heldSignatures())}${publishButton()}
-      </div>` : nothing}
+      </div>` : mode === 'service' ? html`<div class="batch-actions">${walletLink()}</div>` : nothing}
     </div>
     ${manualLink('batch', url)}
     ${S.rejectedProofs ? html`<div class="errors" role="alert">Excluded signatures that don't match this transaction or its current owners.</div>` : nothing}

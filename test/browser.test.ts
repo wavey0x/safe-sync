@@ -3168,6 +3168,17 @@ async function openPublish(p: Page, details: string) {
   await p.until("document.querySelector('dialog.rpc-consent[open]')", 'the publish confirmation')
 }
 const listed = (tx: Tx) => sb.service.txs.get(safeTxHash(tx))?.confirmations.map(c => c.owner).sort()
+/** Publishing changes the page where it stands. It must never pass through an empty card, decode its calls again or undo the Sign step. */
+async function watchSwitch(p: Page) {
+  await p.until("!document.querySelector('main').innerText.includes('Decoding…')", 'the lookups settled')
+  await p.js(`window.passed = new Set()
+  new MutationObserver(() => {
+    const text = document.querySelector('main')?.innerText ?? ''
+    if (text.includes('Checking batch')) passed.add('empty')
+    if (text.includes('Decoding…')) passed.add('decoding')
+    if (!document.querySelector('.flow-stages li:nth-child(2).done')) passed.add('unsigned')
+  }).observe(document.body, { childList: true, subtree: true, characterData: true })`)
+}
 
 test.skipIf(!enabled)('a private batch goes to the Safe API only once confirmed, with every signature it holds', async () => {
   const txs = await build3([TWO, THREE], `${sb.team} getOwners()`)
@@ -3208,9 +3219,14 @@ test.skipIf(!enabled)('a private batch goes to the Safe API only once confirmed,
   expect(txs.map(listed)).toEqual([undefined, undefined])
 
   await openPublish(p, 'Batch details')
+  await watchSwitch(p)
   await p.click('Publish')
   await p.until("document.querySelector('.verify-toggle')?.innerText === 'Safe API'", 'the same batch on the Safe API')
   await p.until("!document.querySelector('.phase, .spin') && !/Retry upload/.test(document.body.innerText)", 'the uploads done')
+  expect(await p.js('return [...passed]')).toEqual([])
+  // The details it was published from stay open, with the focus on their control. Two Safes: each row links its own.
+  expect(await p.js("return [document.querySelector('#batch-verification').hidden, document.activeElement.matches('.verify-toggle[aria-expanded=true]'), !!document.querySelector('#batch-verification a')]"))
+    .toEqual([false, true, false])
   for (let i = 0; txs.some((tx, n) => listed(tx)?.length !== 2 - n); i++) { if (i > 100) throw new Error(`Listed ${JSON.stringify(txs.map(listed))}`); await Bun.sleep(100) }
   expect(txs.map(listed)).toEqual([[A0.address, A1.address].sort(), [A0.address]])
   await counts(p, ['2/2', '1/3'])
@@ -3227,6 +3243,35 @@ test.skipIf(!enabled)('a private batch goes to the Safe API only once confirmed,
   expect(await here(p)).toBe(link)
   await Promise.all([p, other].map(leave))
   for (const tx of txs) sb.service.txs.delete(safeTxHash(tx))
+}, 60_000)
+
+test.skipIf(!enabled)("a Safe API batch on one Safe links it in Safe{Wallet} from its details", async () => {
+  // Real chain ids have a Safe{Wallet}. Its link needs nothing from their RPCs or Safe API, which this browser can't reach.
+  const data = encodeFunctionData({ abi: parseAbi(['function changeThreshold(uint256)']), functionName: 'changeThreshold', args: [1n] })
+  const tx = (chainId: number, nonce: number): Tx => ({ chainId, safe: sb.team, nonce, to: sb.team, value: '0', data, operation: 0 })
+  const p = await chrome.page()
+  const link = "document.querySelector('#batch-verification .batch-actions a')"
+  const open = async (txs: Tx[]) => {
+    await p.go(`${app}#${await encodeBatch({ title: '', created: Date.now(), txs, labels: {}, src: null })}`)
+    await p.click('Safe API details')
+    await p.until("!document.querySelector('#batch-verification').hidden", 'the details')
+  }
+  // One transaction, or several on one Safe: its queue, until the Safe API lists the transaction.
+  for (const txs of [[tx(1, 0)], [tx(1, 0), tx(1, 1)]]) {
+    await open(txs)
+    expect(await p.js(`const a = ${link}; return [a.innerText.trim(), a.target, a.href]`))
+      .toEqual(['Open in Safe{Wallet}', '_blank', `https://app.safe.global/transactions/queue?safe=eth:${sb.team}`])
+  }
+  // It starts at the edge of the text above it, and fits a phone.
+  for (const width of [1260, 340]) {
+    await p.cdp('Emulation.setDeviceMetricsOverride', { width, height: 780, deviceScaleFactor: 1, mobile: false })
+    expect(await p.js(`return Math.abs(${link}.querySelector('.icon').getBoundingClientRect().left - document.querySelector('#batch-verification p').getBoundingClientRect().left) <= 1`)).toBe(true)
+  }
+  await checkNoOverflow(p)
+  // The same address on two chains is two Safes: each row links its own.
+  await open([tx(1, 0), tx(10, 0)])
+  expect(await p.js(`return [!!${link}, getComputedStyle(document.querySelector('#batch-verification .batch-actions')).display]`)).toEqual([false, 'none'])
+  await leave(p)
 }, 60_000)
 
 test.skipIf(!enabled || !process.env.ROOMS_PORT)('a room decodes on open, is published with the signatures it collected, and stops being read', async () => {
@@ -3255,10 +3300,15 @@ test.skipIf(!enabled || !process.env.ROOMS_PORT)('a room decodes on open, is pub
   expect(sb.service.requests).toEqual([])
   await openPublish(p, 'Room details')
   expect(await p.js("return document.querySelector('dialog.rpc-consent h2').innerText")).toBe('Publish to Safe API?')
+  await watchSwitch(p)
   await p.click('Publish')
   for (let i = 0; !listed(tx)?.length; i++) { if (i > 100) throw new Error('Not listed'); await Bun.sleep(100) }
   expect(listed(tx)).toEqual([A0.address])
   await p.until("document.querySelector('.verify-toggle')?.innerText === 'Safe API' && document.querySelector('.signature-counts')?.innerText === '1 of 3 signed'", 'the room on the Safe API')
+  expect(await p.js("return [[...passed], !!document.querySelector('.change .verified')]")).toEqual([[], true])
+  // The details it was published from stay open, with the focus on their control. This local chain has no Safe{Wallet} to link.
+  expect(await p.js("return [document.querySelector('#batch-verification').hidden, document.activeElement.matches('.verify-toggle[aria-expanded=true]'), !!document.querySelector('#batch-verification a')]"))
+    .toEqual([false, true, false])
   const reads = await p.js('return reads')
   expect(reads).toBeGreaterThan(1)
   await p.js("window.dispatchEvent(new Event('focus'))")
