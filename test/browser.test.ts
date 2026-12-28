@@ -3245,6 +3245,60 @@ test.skipIf(!enabled)('a private batch goes to the Safe API only once confirmed,
   for (const tx of txs) sb.service.txs.delete(safeTxHash(tx))
 }, 60_000)
 
+test.skipIf(!enabled)('a link opened in an open tab opens in the latest build, unless that would lose something', async () => {
+  const txs = await build3([ONE, TWO], `${sb.team} getThreshold()`)
+  const [first, second] = txs.map((tx): Batch => ({ title: '', created: Date.now(), txs: [tx], labels: {}, src: null, signing: 'link' }))
+  const p = await chrome.page(), asked: string[] = [], held: (() => Promise<unknown>)[] = []
+  let served = '', holding = false
+  // Only the page's own question is answered here. Loading the page is left alone.
+  p.on('Fetch.requestPaused', ({ requestId, request }) => {
+    asked.push(request.url + (request.urlFragment ?? '') + (request.postData ?? ''))
+    const answer = () => p.cdp('Fetch.fulfillRequest', { requestId, responseCode: 200, body: btoa(`<meta name="build" content="${served}">`) })
+    if (holding) held.push(answer); else void answer()
+  })
+  const follow = async (fragment: string) => p.js(`location.hash = ${JSON.stringify(fragment)}`).catch(() => {}) // the page may be gone before it answers
+  const shows = (b: Batch, reloaded: boolean) => p.until(`document.querySelector('.fingerprint')?.textContent === '${batchId(b)}' && ${reloaded ? '!' : ''}window.opened`, reloaded ? 'the link in the newer build' : 'the link in this build')
+  const answered = async () => { for (let i = 0; !asked.length; i++) { if (i > 100) throw new Error('Never asked'); await Bun.sleep(20) } }
+  const links = await Promise.all([first, second].map(b => encodeBatch(b)))
+  await p.cdp('Fetch.enable', { patterns: [{ urlPattern: `${app}*`, resourceType: 'Fetch' }] })
+
+  // Whoever opens a link has no draft of their own here, unlike the sandbox.
+  await p.go(app)
+  await p.js("localStorage.removeItem('safesync:draft')")
+  await p.go(`${app}#${links[0]}`)
+  await p.js('window.opened = 1')
+  served = await p.js("return document.querySelector('meta[name=build]').content")
+  expect(served).toMatch(/^[\da-f]{16}$/)
+  // The build it already runs: nothing is loaded again.
+  await follow(links[1]); await answered(); await Bun.sleep(200)
+  await shows(second, false)
+  // A newer one takes over with the same link. The question never names the link.
+  served = 'newer'; asked.length = 0
+  await follow(links[0])
+  await shows(first, true)
+  expect(await here(p)).toBe(`${app}#${links[0]}`)
+  expect(asked).toEqual([app]) // and once there, it doesn't ask again
+
+  // Someone who has started using the page keeps it.
+  await p.js('window.opened = 1'); holding = true; asked.length = 0
+  await follow(links[1]); await answered()
+  await shows(second, false)
+  await p.click('Batch details')
+  await Promise.all(held.splice(0).map(f => f().catch(() => {}))); holding = false; await Bun.sleep(200)
+  await shows(second, false)
+
+  // A draft leaves the address when it opens, and still opens in the newer build.
+  await follow(`draft/${ONE}:${sb.team}/threshold%201/signing%20link`)
+  await p.until(`!window.opened && ${p.button('Review 1 Safe')}`, 'the draft in the newer build')
+  // That private draft is only in this tab: opening a link over it loads nothing, so Back returns to it.
+  await p.js('window.opened = 1'); asked.length = 0
+  await follow(links[0]); await shows(first, false); await Bun.sleep(200)
+  expect(asked).toEqual([])
+  await p.js('history.back()')
+  await p.until(`window.opened && ${p.button('Review 1 Safe')}`, 'the draft, kept')
+  expect(await p.js("return document.querySelector('.payload textarea').value")).toBe('threshold 1')
+}, 60_000)
+
 test.skipIf(!enabled)('a proposer publishes a private batch that nobody has signed, and proposes it on the Safe API', async () => {
   const [tx] = await build3([TWO], `${sb.team} getThreshold()`), hash = safeTxHash(tx)
   const p = await chrome.page()

@@ -29,8 +29,10 @@ export async function build(): Promise<string> {
   const [sans, mono] = await Promise.all([font('geist'), font('geist-mono')])
   const styles = await Promise.all(['style', 'compose', 'review', 'settings'].map(name => src(`${name}.css`).text()))
   const css = `/* ${sans.license}\n${mono.license} */\n` + styles.join('\n').replace('/*FONT*/', sans.woff).replace('/*MONO*/', mono.woff)
+  // An open tab compares this with the page now served, to know whether it's out of date.
+  const id = createHash('sha256').update(js + css).digest('hex').slice(0, 16)
   const mark = Buffer.from(await src('mark.svg').bytes()).toString('base64')
-  return (await src('index.html').text()).replace('/*HASH*/', hash).replace('/*MARK*/', mark).replace('/*CSS*/', () => css).replace('/*JS*/', () => js)
+  return (await src('index.html').text()).replace('/*HASH*/', hash).replace('/*BUILD*/', id).replace('/*MARK*/', mark).replace('/*CSS*/', () => css).replace('/*JS*/', () => js)
 }
 
 if (import.meta.main) {

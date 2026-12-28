@@ -4884,9 +4884,41 @@ function route() {
   update()
   Promise.all([S.found.length ? null : lookupAll(), restoreSource()]).then(resume)
 }
+
+// ---- the latest build
+
+const busy = () => S.signing || S.executing || S.waiting || S.proposerRun || S.rows.some(r => r.proposing) || owed()
+/** What a reload would lose: a private draft is never stored, nor is a page this browser gave no address of its own. */
+const onlyHere = () => S.d.signing === 'link' && S.d.safes.some(s => s.trim()) || S.protectedSource || filePages.size > 0
+let updating: AbortController | undefined
+/**
+ * A tab keeps running the build it loaded: another link pasted into it only changes what follows the #. The link opens
+ * at once, and again in the newer build if there is one, unless someone has already started using the page.
+ * The request is the one any visit makes. It never holds the link.
+ */
+async function openInLatest(link: string) {
+  updating?.abort()
+  const check = updating = new AbortController(), { signal } = check, timer = setTimeout(() => check.abort(), 5000)
+  try {
+    const id = /<meta name="build" content="(\w+)">/, res = await fetch(base(), { cache: 'no-cache', signal })
+    const latest = res.ok ? id.exec(await res.text())?.[1] : undefined
+    if (!latest || latest === document.querySelector<HTMLMetaElement>('meta[name=build]')?.content || signal.aborted || busy()) return
+    // Opening a draft takes it out of the address.
+    history.replaceState(null, '', link)
+    location.reload()
+  } catch { /* Offline, or a local file: this build goes on. */ } finally { clearTimeout(timer) }
+}
+for (const e of ['click', 'keydown', 'paste', 'drop']) window.addEventListener(e, () => updating?.abort(), true)
+
 // Leaving a link fires both events: each one handles its own direction, so a move routes once.
-window.addEventListener('hashchange', () => { if (location.hash) route() })
+window.addEventListener('hashchange', () => {
+  if (!location.hash) return
+  const link = location.href, stay = busy() || onlyHere()
+  route()
+  if (!stay) void openInLatest(link)
+})
 window.addEventListener('popstate', () => {
+  updating?.abort()
   if (S.settingsOpen && !history.state?.settings) settingsClosed()
   S.settingsOpen = !!history.state?.settings
   if (!location.hash) route(); else update()
@@ -4894,7 +4926,7 @@ window.addEventListener('popstate', () => {
 // Signatures are kept in localStorage and re-uploaded on the next visit; only warn mid-session, while a proposal
 // (whose signature isn't kept) is still uploading, or while a link batch's signature made here hasn't been copied:
 // nobody else has it until its link is sent.
-window.addEventListener('beforeunload', e => { if (S.signing || S.executing || S.waiting || S.proposerRun || S.rows.some(r => r.proposing) || owed()) e.preventDefault() })
+window.addEventListener('beforeunload', e => { if (busy()) e.preventDefault() })
 route()
 // Establish the draft or batch mode before a wallet can answer synchronously.
 window.dispatchEvent(new Event('eip6963:requestProvider'))
