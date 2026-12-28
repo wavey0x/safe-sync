@@ -519,13 +519,30 @@ const isExecutionLog = (l: { address: string; topics: readonly Hex[]; data: Hex;
 export type Executed = { hash: Hex; ok: boolean; tx: Hex }
 /**
  * What used `nonce`, from the Safe's own execution events: the newest are read first, back to `since` (ms) at most.
- * Undefined when the chain can't tell, or when the event it lands on shares its transaction with another execution
- * event of this Safe (a nested call can emit one too).
+ * Undefined when the chain can't tell. A nested call can emit such an event too, so an event that shares its
+ * transaction with another of this Safe's counts only when that transaction executed them together (`together`).
  */
 export async function executedAt(chainId: number, safe: Address, nonce: number, since: number): Promise<Executed | undefined> {
   const c = client(chainId), head = await c.getBlockNumber({ cacheTime: 0 }) // not the few-seconds-old cached one
   const now = Number(await c.readContract({ address: safe, abi: SAFE_ABI, functionName: 'nonce', blockNumber: head }))
   type Log = { address: string; topics: Hex[]; data: Hex; transactionHash: Hex; removed?: boolean }
+  /**
+   * Safe{Wallet} executes several queued transactions in one, through MultiSendCallOnly. `logs` are that transaction's
+   * execution events in order. True when each is one execTransaction that the transaction sent to the Safe itself, and
+   * the `at`th call hashes to its event at `nonce`. A nested call's event has no call of its own there.
+   */
+  const together = async (logs: Log[], at: number) => {
+    try {
+      const t = await c.getTransaction({ hash: logs[0].transactionHash }), code = t.to && CALL_ONLY_CODE[getAddress(t.to)]
+      if (!t.to || !code || keccak256(await c.getCode({ address: t.to }) ?? '0x') !== code) return false
+      const sent = unpackMultiSend(t.input).filter(x => same(x.to, safe)).flatMap(x => {
+        try { const d = decodeExact(SAFE_ABI, x.data); return d.functionName === 'execTransaction' ? [d.args.slice(0, 9)] : [] } catch { return [] }
+      })
+      if (sent.length !== logs.length) return false
+      const hash = await c.readContract({ address: safe, abi: SAFE_ABI, functionName: 'getTransactionHash', args: [...sent[at], BigInt(nonce)] as any })
+      return same(hash as string, loggedHash(logs[at]))
+    } catch { return false }
+  }
   const found: Log[] = [] // newest first: the one that used `nonce` is the (now - nonce)th
   let to = head, span = 50_000n
   for (let reads = 0; nonce < now && reads < 40; reads++) {
@@ -535,8 +552,8 @@ export async function executedAt(chainId: number, safe: Address, nonce: number, 
     catch { if (span <= 1_000n) return undefined; span /= 5n; continue } // RPCs cap the range differently
     found.push(...logs.filter(l => isExecutionLog(l, safe)).reverse())
     if (found.length >= now - nonce) {
-      const l = found[now - nonce - 1]
-      if (found.filter(x => x.transactionHash === l.transactionHash).length > 1) return undefined
+      const l = found[now - nonce - 1], shared = found.filter(x => x.transactionHash === l.transactionHash).reverse()
+      if (shared.length > 1 && !await together(shared, shared.indexOf(l))) return undefined
       return { hash: loggedHash(l), ok: l.topics[0] === EXECUTION_TOPICS[0], tx: l.transactionHash }
     }
     if (from === 0n || Number((await c.getBlock({ blockNumber: from })).timestamp) * 1000 < since) return undefined

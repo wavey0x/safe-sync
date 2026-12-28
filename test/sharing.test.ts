@@ -6,7 +6,7 @@ import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { deflateRawSync, inflateRawSync } from 'node:zlib'
 import { concat, createWalletClient, encodeFunctionData, http, keccak256, pad, publicActions, toHex, type Address, type Hex } from 'viem'
 import {
-  batchId, batchKey, client, config, decodeBatch, decodeLink, encodeBatch, execData, executedAt, executionOutcome, MAX_LINK, normalizeSig, pack, packSigs, parseActions, prepareTarget, readSafe,
+  batchId, batchKey, client, config, decodeBatch, decodeLink, encodeBatch, execData, executedAt, executionOutcome, MAX_LINK, normalizeSig, pack, packMultiSend, packSigs, parseActions, prepareTarget, readSafe,
   SAFE_ABI, safeTxHash, sigOwner, unpack, walletTypedData, ZERO, type Batch, type Tx,
 } from '../src/safe'
 import * as svc from '../src/service'
@@ -608,4 +608,27 @@ test.skipIf(!enabled)("what used a nonce, from the Safe's own events: a failure 
   expect(executionOutcome(forged, safe, hash)).toBe('unknown')
   expect(await executedAt(chainId, safe, nonce + 1, 0)).toBeUndefined()
   expect((await readSafe(chainId, safe)).nonce).toBe(nonce + 2)
+}, 60_000)
+
+test.skipIf(!enabled)("transactions that Safe{Wallet} executes together are each found at their nonce, unless a nested call adds an event", async () => {
+  const chainId = SIMPLE_CHAIN_IDS[1], safe = sb.team, callOnly = '0x40A2aCCbd92BCA938b02010E17A5b8929b49130D' as Address
+  const { nonce, threshold } = await readSafe(chainId, safe), w = wallet(EXECUTOR, chainId)
+  const idle = (n: number): Tx => ({ chainId, safe, nonce: n, to: EXECUTOR.address, value: '0', data: '0x', operation: 0 })
+  const call = async (t: Tx) => ({ to: safe, value: 0n, data: execData(t, await Promise.all([A0, A1].map(async o => ({ owner: o.address, sig: await sign(t, o) }))), threshold) })
+  // Bulk execution: one transaction to MultiSendCallOnly, which calls execTransaction once for each.
+  const together = async (txs: Tx[]) => w.waitForTransactionReceipt({ hash: await w.sendTransaction({ to: callOnly, data: packMultiSend(await Promise.all(txs.map(call))), chain: null }) })
+  const [a, b] = [idle(nonce), idle(nonce + 1)], rc = await together([a, b])
+  expect([executionOutcome(rc, safe, safeTxHash(a)), executionOutcome(rc, safe, safeTxHash(b))]).toEqual(['success', 'success'])
+  expect(await executedAt(chainId, safe, nonce, 0)).toEqual({ hash: safeTxHash(a), ok: true, tx: rc.transactionHash })
+  expect(await executedAt(chainId, safe, nonce + 1, 0)).toEqual({ hash: safeTxHash(b), ok: true, tx: rc.transactionHash })
+
+  // The first of two delegatecalls code that emits the Safe's ExecutionSuccess for another hash: three events for two
+  // calls. Which event is whose can't be told, so neither nonce is claimed.
+  const forger = '0x00000000000000000000000000000000000f0a9f' as Address, d = idle(nonce + 3), success = keccak256(toHex('ExecutionSuccess(bytes32,uint256)'))
+  await wallet(A0, chainId).request({ method: 'anvil_setCode' as any, params: [forger, concat(['0x7f', safeTxHash(d), '0x7f', success, '0x60206000a200'])] as any })
+  const forged = await together([{ chainId, safe, nonce: nonce + 2, to: forger, value: '0', data: '0x', operation: 1 }, d])
+  expect(forged.logs.filter(l => l.address.toLowerCase() === safe.toLowerCase() && l.topics[0] === success)).toHaveLength(3)
+  expect(await executedAt(chainId, safe, nonce + 2, 0)).toBeUndefined()
+  expect(await executedAt(chainId, safe, nonce + 3, 0)).toBeUndefined()
+  expect((await readSafe(chainId, safe)).nonce).toBe(nonce + 4)
 }, 60_000)
